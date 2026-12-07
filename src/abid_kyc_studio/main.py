@@ -17,6 +17,7 @@ from abid_kyc_studio.imaging.quality_ai import (
     analyze_image_quality,
     get_ai_engine_status,
     get_ai_import_errors,
+    unload_cached_models,
 )
 from abid_kyc_studio.imaging.studio import ImageEditParams, ImageStudioSession
 from abid_kyc_studio.ui.bootstrap_wizard import BootstrapWizardDialog
@@ -55,6 +56,7 @@ def _verify_bundle() -> int:
 
     win = MainWindow(ConfigManager())
     win.close()
+    unload_cached_models()
     print(
         f"BUNDLE VERIFIED: frozen={is_frozen()} python={sys_info.python_version} "
         f"vc={sys_info.vc_runtime.version} ai={ai_status}"

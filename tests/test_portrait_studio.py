@@ -99,5 +99,8 @@ def test_portrait_studio_page_ui(synthetic_portrait: Path) -> None:
     page.load_portrait_file(synthetic_portrait)
     assert page.btn_render.isEnabled()
     assert page.kf_list.count() >= 3
+    page._apply_quick_pose({"head_turn_deg": 8.0, "smile": 0.6})
+    page._build_loop_from_current_sliders()
+    assert page.kf_list.count() == 4
     page.shutdown()
     page.close()

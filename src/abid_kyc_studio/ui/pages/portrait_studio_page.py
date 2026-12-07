@@ -1,11 +1,11 @@
-"""Separate AI Portrait Studio page (creative consented animations only, isolated from verification)."""
+"""Separate AI Portrait Studio page with easy 1-click, drag-to-look, and timeline controls."""
 from __future__ import annotations
 
 from pathlib import Path
 
 from PIL import Image, ImageOps
-from PySide6.QtCore import Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
+from PySide6.QtCore import QPointF, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSlider,
     QSpinBox,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -39,6 +40,41 @@ from abid_kyc_studio.portrait_studio.animator import (
 )
 from abid_kyc_studio.portrait_studio.models import evaluate_portrait_backends, get_available_ort_providers
 from abid_kyc_studio.ui.pages.image_studio_page import pil_to_qpixmap
+
+
+class _InteractivePortraitPreview(QLabel):
+    """Preview canvas supporting mouse drag-to-look 3D head/eye interaction."""
+
+    dragged_pose = Signal(float, float)  # delta_turn_deg, delta_tilt_deg
+
+    def __init__(self, text: str = "", parent=None) -> None:
+        super().__init__(text, parent)
+        self._dragging = False
+        self._last_pos = QPointF()
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+        self.setToolTip("Tip: Click and drag directly on the portrait to turn & tilt the 3D head!")
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._dragging = True
+            self._last_pos = event.position()
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if self._dragging:
+            pos = event.position()
+            dx = pos.x() - self._last_pos.x()
+            dy = pos.y() - self._last_pos.y()
+            self._last_pos = pos
+            self.dragged_pose.emit(float(dx * 0.14), float(dy * 0.10))
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._dragging = False
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
+        super().mouseReleaseEvent(event)
 
 
 class _PortraitRenderWorker(QThread):
@@ -77,7 +113,7 @@ class _PortraitRenderWorker(QThread):
 
 
 class PortraitStudioPage(QWidget):
-    """Timeline-based local AI creative portrait animation workspace."""
+    """Easy-to-use 3D creative portrait animation workspace with 1-click presets & drag controls."""
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -90,6 +126,7 @@ class PortraitStudioPage(QWidget):
         self._play_index = 0
         self._render_worker: _PortraitRenderWorker | None = None
         self._sliders: dict[str, tuple[QSlider, QLabel, float, str]] = {}
+        self._suppress_slider_sync = False
 
         self._play_timer = QTimer(self)
         self._play_timer.timeout.connect(self._advance_playback_frame)
@@ -104,22 +141,22 @@ class PortraitStudioPage(QWidget):
 
         top = QHBoxLayout()
         title_box = QVBoxLayout()
-        title = QLabel("AI Portrait Studio (Creative Animation Module)")
+        title = QLabel("AI Portrait Studio (3D Creative Animation)")
         title.setObjectName("PageTitle")
         sub = QLabel(
-            "ISOLATED CREATIVE WORKSPACE — Local CPU/Optional GPU animation with visible AI labeling. "
-            "Not connected to virtual cameras, emulators, or identity verification."
+            "ISOLATED CREATIVE WORKSPACE — Drag on portrait or use 1-click presets. "
+            "Visible AI labeling enabled; never connected to KYC or virtual cameras."
         )
         sub.setObjectName("MutedLabel")
         sub.setWordWrap(True)
         title_box.addWidget(title)
         title_box.addWidget(sub)
 
-        btn_upload = QPushButton("Upload Portrait (JPG/PNG)")
+        btn_upload = QPushButton("Upload Portrait")
         btn_upload.setObjectName("PrimaryButton")
         btn_upload.clicked.connect(self._browse_portrait)
 
-        self.btn_render = QPushButton("Render Preview")
+        self.btn_render = QPushButton("Animate & Preview")
         self.btn_render.setObjectName("SuccessButton")
         self.btn_render.setEnabled(False)
         self.btn_render.clicked.connect(self._render_preview)
@@ -128,7 +165,7 @@ class PortraitStudioPage(QWidget):
         self.btn_play_pause.setEnabled(False)
         self.btn_play_pause.clicked.connect(self._toggle_playback)
 
-        self.btn_export = QPushButton("Export Animation")
+        self.btn_export = QPushButton("Export")
         self.btn_export.setEnabled(False)
         self.btn_export.clicked.connect(self._export_animation)
 
@@ -140,17 +177,20 @@ class PortraitStudioPage(QWidget):
         root.addLayout(top)
 
         body = QHBoxLayout()
-        body.setSpacing(12)
+        body.setSpacing(14)
 
-        # Left column: Preview + Analysis + Quality/Artifact report
+        # Left column: Interactive Drag-to-Look Preview + Status
         left_col = QVBoxLayout()
         preview_card = QFrame()
         preview_card.setObjectName("Card")
         pl = QVBoxLayout(preview_card)
-        self.lbl_preview = QLabel("Upload a single JPG, JPEG, or PNG portrait to analyze landmarks and animate.")
+        self.lbl_preview = _InteractivePortraitPreview(
+            "Upload a JPG, JPEG, or PNG portrait\n(Then drag directly on the face or click a preset)"
+        )
         self.lbl_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_preview.setMinimumSize(360, 340)
+        self.lbl_preview.setMinimumSize(360, 360)
         self.lbl_preview.setStyleSheet("background-color: #090e1a; border-radius: 8px; color: #94a3b8;")
+        self.lbl_preview.dragged_pose.connect(self._on_preview_dragged)
         pl.addWidget(self.lbl_preview, 1)
 
         self.progress = QProgressBar()
@@ -162,95 +202,95 @@ class PortraitStudioPage(QWidget):
         pl.addWidget(self.lbl_analysis)
         left_col.addWidget(preview_card, 3)
 
-        self.lbl_anim_quality = QLabel("Animation Quality & Artifact Check: Render a preview to measure smoothness.")
+        self.lbl_anim_quality = QLabel("Tip: Pick a preset or drag on the portrait, confirm consent, then click 'Animate & Preview'.")
         self.lbl_anim_quality.setObjectName("MutedLabel")
         self.lbl_anim_quality.setWordWrap(True)
         left_col.addWidget(self.lbl_anim_quality)
 
         self.chk_consent = QCheckBox(
-            "Consent Confirmed: This portrait is consented for creative animation only and will NOT be used for KYC/liveness."
+            "Consent Confirmed: Consented creative portrait only (never used for identity verification/liveness)."
         )
         left_col.addWidget(self.chk_consent)
         body.addLayout(left_col, 3)
 
-        # Right column: Timeline & Keyframe Controls
+        # Right column: Clean Easy Controls + Optional Advanced Timeline (NO horizontal scrollbar)
         ctrl_card = QFrame()
         ctrl_card.setObjectName("Card")
-        ctrl_card.setFixedWidth(400)
+        ctrl_card.setFixedWidth(430)
         ctrl_outer = QVBoxLayout(ctrl_card)
+        ctrl_outer.setContentsMargins(10, 10, 10, 10)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         ctrl_inner = QWidget()
         cl = QVBoxLayout(ctrl_inner)
-        cl.setSpacing(8)
+        cl.setContentsMargins(4, 4, 8, 4)
+        cl.setSpacing(10)
 
-        preset_row = QHBoxLayout()
-        self.cmb_preset = QComboBox()
-        self.cmb_preset.addItems(list(ANIMATION_PRESETS.keys()))
-        self.cmb_preset.currentTextChanged.connect(self._load_preset)
-        preset_row.addWidget(QLabel("Preset:"))
-        preset_row.addWidget(self.cmb_preset, 1)
-        cl.addLayout(preset_row)
+        # 1. One-Click Animation Presets
+        preset_lbl = QLabel("1-Click Animation Presets")
+        preset_lbl.setObjectName("SectionTitle")
+        cl.addWidget(preset_lbl)
 
-        time_row = QHBoxLayout()
-        self.spn_duration = QDoubleSpinBox()
-        self.spn_duration.setRange(1.0, 10.0)
-        self.spn_duration.setSingleStep(0.5)
-        self.spn_duration.setValue(3.0)
-        self.spn_fps = QSpinBox()
-        self.spn_fps.setRange(10, 30)
-        self.spn_fps.setValue(18)
-        self.cmb_quality = QComboBox()
-        self.cmb_quality.addItems(["480p (Fast)", "720p (Balanced)", "1080p (High)"])
-        self.cmb_quality.setCurrentIndex(1)
-        time_row.addWidget(QLabel("Sec:"))
-        time_row.addWidget(self.spn_duration)
-        time_row.addWidget(QLabel("FPS:"))
-        time_row.addWidget(self.spn_fps)
-        time_row.addWidget(self.cmb_quality)
-        cl.addLayout(time_row)
+        preset_grid = QGridLayout()
+        preset_grid.setSpacing(6)
+        preset_names = list(ANIMATION_PRESETS.keys())
+        for idx, pname in enumerate(preset_names):
+            pbtn = QPushButton(pname)
+            pbtn.clicked.connect(lambda _c=False, n=pname: self._apply_preset_and_optionally_render(n))
+            preset_grid.addWidget(pbtn, idx // 2, idx % 2)
+        cl.addLayout(preset_grid)
 
-        self.chk_gpu = QCheckBox("Enable optional GPU execution provider if available (CPU default)")
-        self.chk_gpu.stateChanged.connect(self._on_gpu_toggled)
-        cl.addWidget(self.chk_gpu)
+        # 2. Quick 1-Click Pose Buttons
+        pose_lbl = QLabel("Quick 1-Click Pose & Reset")
+        pose_lbl.setObjectName("SectionTitle")
+        cl.addWidget(pose_lbl)
 
-        kf_lbl = QLabel("Timeline Keyframes")
-        kf_lbl.setObjectName("SectionTitle")
-        cl.addWidget(kf_lbl)
+        pose_grid = QGridLayout()
+        pose_grid.setSpacing(6)
+        quick_poses = [
+            ("Look Left", {"head_turn_deg": -10.0, "eye_gaze_x": -0.3}),
+            ("Center", {"head_turn_deg": 0.0, "head_tilt_deg": 0.0, "eye_gaze_x": 0.0, "eye_gaze_y": 0.0}),
+            ("Look Right", {"head_turn_deg": 10.0, "eye_gaze_x": 0.3}),
+            ("Reset All", {"head_turn_deg": 0.0, "head_tilt_deg": 0.0, "eye_gaze_x": 0.0, "eye_gaze_y": 0.0, "blink": 0.0, "smile": 0.0, "mouth_open": 0.0, "expression_warmth": 0.0}),
+            ("Tilt Left", {"head_tilt_deg": -7.0}),
+            ("Tilt Right", {"head_tilt_deg": 7.0}),
+            ("Blink", {"blink": 0.95}),
+            ("Warm Smile", {"smile": 0.75, "expression_warmth": 0.15}),
+        ]
+        for idx, (label_txt, overrides) in enumerate(quick_poses):
+            qbtn = QPushButton(label_txt)
+            if label_txt == "Reset All":
+                qbtn.setObjectName("DangerButton")
+            qbtn.clicked.connect(lambda _c=False, ov=overrides: self._apply_quick_pose(ov))
+            pose_grid.addWidget(qbtn, idx // 4, idx % 4)
+        cl.addLayout(pose_grid)
 
-        self.kf_list = QListWidget()
-        self.kf_list.setMaximumHeight(110)
-        self.kf_list.currentRowChanged.connect(self._on_kf_selected)
-        cl.addWidget(self.kf_list)
-
-        kf_btns = QHBoxLayout()
-        self.spn_kf_time = QDoubleSpinBox()
-        self.spn_kf_time.setRange(0.0, 10.0)
-        self.spn_kf_time.setSingleStep(0.25)
-        btn_add_kf = QPushButton("Add KF")
-        btn_add_kf.clicked.connect(self._add_keyframe)
-        btn_upd_kf = QPushButton("Update KF")
-        btn_upd_kf.clicked.connect(self._update_keyframe)
-        btn_del_kf = QPushButton("Remove")
-        btn_del_kf.clicked.connect(self._remove_keyframe)
-        kf_btns.addWidget(self.spn_kf_time)
-        kf_btns.addWidget(btn_add_kf)
-        kf_btns.addWidget(btn_upd_kf)
-        kf_btns.addWidget(btn_del_kf)
-        cl.addLayout(kf_btns)
+        # 3. Easy Pose & Expression Sliders (auto-updates without needing Update KF)
+        slider_hdr = QHBoxLayout()
+        sl_lbl = QLabel("Easy Expression & 3D Pose Sliders")
+        sl_lbl.setObjectName("SectionTitle")
+        btn_loop_pose = QPushButton("Make Loop From Sliders")
+        btn_loop_pose.setObjectName("PrimaryButton")
+        btn_loop_pose.setToolTip("Automatically builds a smooth Neutral -> Current Sliders -> Neutral animation")
+        btn_loop_pose.clicked.connect(self._build_loop_from_current_sliders)
+        slider_hdr.addWidget(sl_lbl, 1)
+        slider_hdr.addWidget(btn_loop_pose)
+        cl.addLayout(slider_hdr)
 
         slider_defs = [
-            ("head_turn_deg", "Head Turn (°)", -15, 15, 0, 1.0, "°"),
-            ("head_tilt_deg", "Head Tilt (°)", -12, 12, 0, 1.0, "°"),
-            ("eye_gaze_x", "Eye Direction X", -100, 100, 0, 0.01, ""),
-            ("eye_gaze_y", "Eye Direction Y", -100, 100, 0, 0.01, ""),
+            ("head_turn_deg", "Head Turn (Left / Right)", -15, 15, 0, 1.0, "°"),
+            ("head_tilt_deg", "Head Tilt", -12, 12, 0, 1.0, "°"),
+            ("eye_gaze_x", "Eye Gaze (Left / Right)", -100, 100, 0, 0.01, ""),
+            ("eye_gaze_y", "Eye Gaze (Up / Down)", -100, 100, 0, 0.01, ""),
             ("blink", "Eye Blink", 0, 100, 0, 0.01, ""),
-            ("smile", "Smile Expression", 0, 100, 0, 0.01, ""),
-            ("mouth_open", "Speech Mouth Open", 0, 100, 0, 0.01, ""),
-            ("expression_warmth", "Expression Warmth", -50, 50, 0, 0.01, ""),
+            ("smile", "Smile", 0, 100, 0, 0.01, ""),
+            ("mouth_open", "Mouth Open (Speech)", 0, 100, 0, 0.01, ""),
+            ("expression_warmth", "Warmth", -50, 50, 0, 0.01, ""),
         ]
-        grid = QGridLayout()
+        sgrid = QGridLayout()
+        sgrid.setVerticalSpacing(4)
         for r, (key, txt, smin, smax, sdef, scale, unit) in enumerate(slider_defs):
             lbl = QLabel(txt)
             val_lbl = QLabel(f"{sdef * scale:.2f}{unit}")
@@ -260,12 +300,64 @@ class PortraitStudioPage(QWidget):
             sl.setValue(sdef)
             sl.valueChanged.connect(lambda _v, k=key: self._on_slider_moved(k))
             self._sliders[key] = (sl, val_lbl, scale, unit)
-            grid.addWidget(lbl, r * 2, 0)
-            grid.addWidget(val_lbl, r * 2, 1)
-            grid.addWidget(sl, r * 2 + 1, 0, 1, 2)
-        cl.addLayout(grid)
-        cl.addStretch()
+            sgrid.addWidget(lbl, r * 2, 0)
+            sgrid.addWidget(val_lbl, r * 2, 1)
+            sgrid.addWidget(sl, r * 2 + 1, 0, 1, 2)
+        cl.addLayout(sgrid)
 
+        # 4. Output Settings (Duration / FPS / Quality)
+        out_lbl = QLabel("Output Settings")
+        out_lbl.setObjectName("SectionTitle")
+        cl.addWidget(out_lbl)
+
+        time_row = QHBoxLayout()
+        self.spn_duration = QDoubleSpinBox()
+        self.spn_duration.setRange(1.0, 10.0)
+        self.spn_duration.setSingleStep(0.5)
+        self.spn_duration.setValue(3.0)
+        self.spn_fps = QSpinBox()
+        self.spn_fps.setRange(10, 30)
+        self.spn_fps.setValue(20)
+        self.cmb_quality = QComboBox()
+        self.cmb_quality.addItems(["480p (Fast)", "720p (Balanced)", "1080p (High)"])
+        self.cmb_quality.setCurrentIndex(1)
+        time_row.addWidget(QLabel("Sec:"))
+        time_row.addWidget(self.spn_duration)
+        time_row.addWidget(QLabel("FPS:"))
+        time_row.addWidget(self.spn_fps)
+        time_row.addWidget(self.cmb_quality, 1)
+        cl.addLayout(time_row)
+
+        self.chk_gpu = QCheckBox("Use optional GPU acceleration if available (CPU default)")
+        self.chk_gpu.stateChanged.connect(self._on_gpu_toggled)
+        cl.addWidget(self.chk_gpu)
+
+        # 5. Advanced Timeline (Collapsible via TabWidget)
+        adv_tabs = QTabWidget()
+        adv_tab = QWidget()
+        al = QVBoxLayout(adv_tab)
+        al.setSpacing(6)
+        self.kf_list = QListWidget()
+        self.kf_list.setMaximumHeight(110)
+        self.kf_list.currentRowChanged.connect(self._on_kf_selected)
+        al.addWidget(self.kf_list)
+
+        kf_btns = QHBoxLayout()
+        self.spn_kf_time = QDoubleSpinBox()
+        self.spn_kf_time.setRange(0.0, 10.0)
+        self.spn_kf_time.setSingleStep(0.25)
+        btn_add_kf = QPushButton("Add KF")
+        btn_add_kf.clicked.connect(self._add_keyframe)
+        btn_del_kf = QPushButton("Remove")
+        btn_del_kf.clicked.connect(self._remove_keyframe)
+        kf_btns.addWidget(self.spn_kf_time)
+        kf_btns.addWidget(btn_add_kf)
+        kf_btns.addWidget(btn_del_kf)
+        al.addLayout(kf_btns)
+        adv_tabs.addTab(adv_tab, "Advanced Timeline Keyframes")
+        cl.addWidget(adv_tabs)
+
+        cl.addStretch()
         scroll.setWidget(ctrl_inner)
         ctrl_outer.addWidget(scroll)
         body.addWidget(ctrl_card, 1)
@@ -308,8 +400,6 @@ class PortraitStudioPage(QWidget):
         painter.drawRect(int(fx * pix.width()), int(fy * pix.height()), int(fw * pix.width()), int(fh * pix.height()))
 
         if len(reg.boundary_polygon) >= 8:
-            from PySide6.QtCore import QPointF
-            from PySide6.QtGui import QPolygonF
             painter.setPen(QPen(QColor("#a855f7"), max(1, pix.width() // 280)))
             poly = QPolygonF([QPointF(px * pix.width(), py * pix.height()) for px, py in reg.boundary_polygon])
             painter.drawPolygon(poly)
@@ -340,14 +430,66 @@ class PortraitStudioPage(QWidget):
         )
         self.lbl_preview.setPixmap(scaled)
 
-    def _load_preset(self, name: str) -> None:
+    def _apply_preset_and_optionally_render(self, name: str) -> None:
         preset = ANIMATION_PRESETS.get(name)
-        if preset:
-            self._keyframes = [AnimationKeyframe(**vars(k)) for k in preset]
-            self._sync_keyframe_list()
+        if not preset:
+            return
+        self._keyframes = [AnimationKeyframe(**vars(k)) for k in preset]
+        self._sync_keyframe_list()
+        if self._base_image is not None and self.chk_consent.isChecked():
+            self._render_preview()
+
+    def _apply_quick_pose(self, overrides: dict[str, float]) -> None:
+        self._play_timer.stop()
+        self._suppress_slider_sync = True
+        for key, val in overrides.items():
+            if key in self._sliders:
+                sl, lbl, scale, unit = self._sliders[key]
+                sl.setValue(int(round(val / scale)))
+                lbl.setText(f"{val:.2f}{unit}")
+        self._suppress_slider_sync = False
+        self._auto_update_selected_keyframe()
+        self._render_live_single_frame()
+
+    def _on_preview_dragged(self, delta_turn: float, delta_tilt: float) -> None:
+        if self._base_image is None:
+            return
+        self._play_timer.stop()
+        turn_sl, turn_lbl, _, _ = self._sliders["head_turn_deg"]
+        tilt_sl, tilt_lbl, _, _ = self._sliders["head_tilt_deg"]
+        gaze_sl, gaze_lbl, gaze_scale, _ = self._sliders["eye_gaze_x"]
+
+        new_turn = max(-15, min(15, turn_sl.value() + int(round(delta_turn))))
+        new_tilt = max(-12, min(12, tilt_sl.value() + int(round(delta_tilt))))
+        new_gaze = max(-100, min(100, int(round((new_turn / 15.0) * 60))))
+
+        self._suppress_slider_sync = True
+        turn_sl.setValue(new_turn)
+        turn_lbl.setText(f"{new_turn:.2f}°")
+        tilt_sl.setValue(new_tilt)
+        tilt_lbl.setText(f"{new_tilt:.2f}°")
+        gaze_sl.setValue(new_gaze)
+        gaze_lbl.setText(f"{new_gaze * gaze_scale:.2f}")
+        self._suppress_slider_sync = False
+
+        self._auto_update_selected_keyframe()
+        self._render_live_single_frame()
+
+    def _build_loop_from_current_sliders(self) -> None:
+        target = self._collect_slider_keyframe()
+        neutral = AnimationKeyframe(time_sec=0.0)
+        mid1 = AnimationKeyframe(**{**vars(target), "time_sec": 1.0})
+        mid2 = AnimationKeyframe(**{**vars(target), "time_sec": 2.0, "blink": max(target.blink, 0.85)})
+        end = AnimationKeyframe(time_sec=3.0)
+        self._keyframes = [neutral, mid1, mid2, end]
+        self._sync_keyframe_list()
+        if self._base_image is not None and self.chk_consent.isChecked():
+            self._render_preview()
 
     def _sync_keyframe_list(self) -> None:
         self._keyframes.sort(key=lambda k: k.time_sec)
+        cur_row = max(0, self.kf_list.currentRow())
+        self.kf_list.blockSignals(True)
         self.kf_list.clear()
         for k in self._keyframes:
             self.kf_list.addItem(
@@ -355,28 +497,51 @@ class PortraitStudioPage(QWidget):
                 f"Blink {k.blink:.1f} | Smile {k.smile:.1f} | Mouth {k.mouth_open:.1f}"
             )
         if self._keyframes:
-            self.kf_list.setCurrentRow(0)
+            self.kf_list.setCurrentRow(min(cur_row, len(self._keyframes) - 1))
+        self.kf_list.blockSignals(False)
+        if self._keyframes:
+            self._on_kf_selected(self.kf_list.currentRow())
 
     def _on_kf_selected(self, row: int) -> None:
         if row < 0 or row >= len(self._keyframes):
             return
         kf = self._keyframes[row]
         self.spn_kf_time.setValue(kf.time_sec)
+        self._suppress_slider_sync = True
         for key, (sl, lbl, scale, unit) in self._sliders.items():
             val = getattr(kf, key)
-            sl.blockSignals(True)
             sl.setValue(int(round(val / scale)))
-            sl.blockSignals(False)
             lbl.setText(f"{val:.2f}{unit}")
+        self._suppress_slider_sync = False
+
+    def _auto_update_selected_keyframe(self) -> None:
+        row = self.kf_list.currentRow()
+        if 0 <= row < len(self._keyframes):
+            kf = self._collect_slider_keyframe()
+            kf.time_sec = self._keyframes[row].time_sec
+            self._keyframes[row] = kf
+            item = self.kf_list.item(row)
+            if item:
+                item.setText(
+                    f"t={kf.time_sec:.2f}s | Turn {kf.head_turn_deg:+.0f}° | Tilt {kf.head_tilt_deg:+.0f}° | "
+                    f"Blink {kf.blink:.1f} | Smile {kf.smile:.1f} | Mouth {kf.mouth_open:.1f}"
+                )
+
+    def _render_live_single_frame(self) -> None:
+        if self._base_image is not None and self._analysis is not None:
+            preview_kf = self._collect_slider_keyframe()
+            fr = render_portrait_frame(self._base_image, self._analysis.regions, preview_kf, max_side=560)
+            self._display_pixmap(pil_to_qpixmap(fr))
 
     def _on_slider_moved(self, key: str) -> None:
         sl, lbl, scale, unit = self._sliders[key]
         val = sl.value() * scale
         lbl.setText(f"{val:.2f}{unit}")
-        if self._base_image is not None and self._analysis is not None and not self._play_timer.isActive():
-            preview_kf = self._collect_slider_keyframe()
-            fr = render_portrait_frame(self._base_image, self._analysis.regions, preview_kf, max_side=540)
-            self._display_pixmap(pil_to_qpixmap(fr))
+        if self._suppress_slider_sync:
+            return
+        self._play_timer.stop()
+        self._auto_update_selected_keyframe()
+        self._render_live_single_frame()
 
     def _collect_slider_keyframe(self) -> AnimationKeyframe:
         vals = {k: sl.value() * scale for k, (sl, _lbl, scale, _u) in self._sliders.items()}
@@ -385,12 +550,6 @@ class PortraitStudioPage(QWidget):
     def _add_keyframe(self) -> None:
         self._keyframes.append(self._collect_slider_keyframe())
         self._sync_keyframe_list()
-
-    def _update_keyframe(self) -> None:
-        row = self.kf_list.currentRow()
-        if 0 <= row < len(self._keyframes):
-            self._keyframes[row] = self._collect_slider_keyframe()
-            self._sync_keyframe_list()
 
     def _remove_keyframe(self) -> None:
         row = self.kf_list.currentRow()
@@ -409,7 +568,7 @@ class PortraitStudioPage(QWidget):
             QMessageBox.information(
                 self,
                 "Consent Confirmation Required",
-                "Please confirm the creative portrait consent checkbox before generating an animation.",
+                "Please check 'Consent Confirmed' before generating an AI animation.",
             )
             return
         if self._render_worker and self._render_worker.isRunning():
