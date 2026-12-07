@@ -14,3 +14,4 @@ Production-oriented Windows desktop environment for legitimate identity-document
 - [Installation Guide](docs/INSTALLATION.md)
 - [Build & GitHub Actions Guide](docs/BUILD.md)
 - [Troubleshooting Guide](docs/TROUBLESHOOTING.md)
+- [Virtual Camera Compatibility Guide](docs/VIRTUAL_CAMERA.md)

@@ -56,13 +56,13 @@ def test_pre_scan_and_bootstrap_wizard_dashboard(tmp_path: Path, monkeypatch) ->
     installer = DependencyInstaller(cfg)
 
     plan = installer.pre_scan_plan()
-    assert len(plan) == 10
+    assert len(plan) == 11
     assert all(s.status == "Pending" for s in plan)
 
     app = QApplication.instance() or QApplication([])
     assert app is not None
     dlg = BootstrapWizardDialog(cfg)
-    assert dlg.table.rowCount() == 10
+    assert dlg.table.rowCount() == 11
     assert not dlg.console_frame.isHidden()
     dlg._toggle_console(False)
     assert dlg.console_frame.isHidden()

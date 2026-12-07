@@ -36,6 +36,7 @@ class _BootstrapWorker(QThread):
     step_updated = Signal(object)
     adb_confirm_requested = Signal()
     vc_confirm_requested = Signal()
+    vcam_confirm_requested = Signal(str, str)
     finished_signal = Signal(bool)
 
     def __init__(
@@ -43,16 +44,20 @@ class _BootstrapWorker(QThread):
         installer: DependencyInstaller,
         allow_pip: bool = True,
         include_optional_adb: bool = True,
+        include_optional_vcam: bool = False,
     ) -> None:
         super().__init__()
         self.installer = installer
         self.allow_pip = allow_pip
         self.include_optional_adb = include_optional_adb
+        self.include_optional_vcam = include_optional_vcam
         self.cancel_optional_event = threading.Event()
         self._adb_event = threading.Event()
         self._adb_choice = False
         self._vc_event = threading.Event()
         self._vc_choice = False
+        self._vcam_event = threading.Event()
+        self._vcam_choice = False
 
     def set_adb_confirmation(self, accepted: bool) -> None:
         self._adb_choice = accepted
@@ -61,6 +66,10 @@ class _BootstrapWorker(QThread):
     def set_vc_confirmation(self, accepted: bool) -> None:
         self._vc_choice = accepted
         self._vc_event.set()
+
+    def set_vcam_confirmation(self, accepted: bool) -> None:
+        self._vcam_choice = accepted
+        self._vcam_event.set()
 
     def cancel_optional(self) -> None:
         self.cancel_optional_event.set()
@@ -79,6 +88,14 @@ class _BootstrapWorker(QThread):
         self._vc_event.wait()
         return self._vc_choice
 
+    def _ask_vcam_confirm(self, version: str, size_label: str) -> bool:
+        if self.cancel_optional_event.is_set():
+            return False
+        self._vcam_event.clear()
+        self.vcam_confirm_requested.emit(version, size_label)
+        self._vcam_event.wait()
+        return self._vcam_choice
+
     def run(self) -> None:
         ok = self.installer.run_bootstrap_pipeline(
             emit_step=lambda state: self.step_updated.emit(state),
@@ -87,6 +104,8 @@ class _BootstrapWorker(QThread):
             confirm_vc_redist=self._ask_vc_confirm,
             include_optional_adb=self.include_optional_adb,
             cancel_optional_event=self.cancel_optional_event,
+            include_optional_vcam=self.include_optional_vcam,
+            confirm_optional_vcam=self._ask_vcam_confirm,
         )
         self.finished_signal.emit(ok)
 
@@ -219,15 +238,22 @@ class BootstrapWizardDialog(QDialog):
 
         # Optional component opt-in + expandable console controls
         opt_row = QHBoxLayout()
+        opt_checks = QVBoxLayout()
         self.chk_optional_adb = QCheckBox(
-            "Install optional Android Platform-Tools (ADB) over HTTPS if not already installed"
+            "Install optional Android Platform-Tools (ADB) over HTTPS if missing (~7 MB)"
         )
         self.chk_optional_adb.setChecked(True)
+        self.chk_optional_vcam = QCheckBox(
+            "Install optional signed OBS Virtual Camera (official OBS Studio, ~185 MB) if missing"
+        )
+        self.chk_optional_vcam.setChecked(False)
+        opt_checks.addWidget(self.chk_optional_adb)
+        opt_checks.addWidget(self.chk_optional_vcam)
         self.btn_toggle_console = QPushButton("Hide Installation Console")
         self.btn_toggle_console.setCheckable(True)
         self.btn_toggle_console.setChecked(True)
         self.btn_toggle_console.clicked.connect(self._toggle_console)
-        opt_row.addWidget(self.chk_optional_adb, 1)
+        opt_row.addLayout(opt_checks, 1)
         opt_row.addWidget(self.btn_toggle_console)
         root.addLayout(opt_row)
 
@@ -322,6 +348,7 @@ class BootstrapWizardDialog(QDialog):
         self.btn_start.setEnabled(False)
         self.btn_repair.setEnabled(False)
         self.chk_optional_adb.setEnabled(False)
+        self.chk_optional_vcam.setEnabled(False)
         self.btn_cancel_opt.setEnabled(True)
         self.overall_progress.setValue(0)
         self.refresh_pre_scan()
@@ -330,12 +357,28 @@ class BootstrapWizardDialog(QDialog):
             self.installer,
             allow_pip=True,
             include_optional_adb=self.chk_optional_adb.isChecked(),
+            include_optional_vcam=self.chk_optional_vcam.isChecked(),
         )
         self._worker.step_updated.connect(self._on_step_updated)
         self._worker.adb_confirm_requested.connect(self._on_adb_confirm)
         self._worker.vc_confirm_requested.connect(self._on_vc_confirm)
+        self._worker.vcam_confirm_requested.connect(self._on_vcam_confirm)
         self._worker.finished_signal.connect(self._on_finished)
         self._worker.start()
+
+    def _on_vcam_confirm(self, version: str, size_label: str) -> None:
+        reply = QMessageBox.question(
+            self,
+            "Optional Virtual Camera Confirmation",
+            f"OBS Virtual Camera (via official signed OBS Studio {version}) was not detected.\n\n"
+            f"Download Size: {size_label}\n"
+            "Signature: Microsoft Authenticode verified before running.\n\n"
+            "Install official OBS Virtual Camera now?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if self._worker:
+            self._worker.set_vcam_confirmation(reply == QMessageBox.StandardButton.Yes)
 
     def _on_adb_confirm(self) -> None:
         reply = QMessageBox.question(
@@ -418,6 +461,7 @@ class BootstrapWizardDialog(QDialog):
         self.btn_cancel_opt.setEnabled(False)
         self.btn_repair.setEnabled(True)
         self.chk_optional_adb.setEnabled(True)
+        self.chk_optional_vcam.setEnabled(True)
         self.btn_start.setEnabled(True)
         if ok:
             self.overall_progress.setValue(100)
@@ -434,5 +478,6 @@ class BootstrapWizardDialog(QDialog):
             self._worker.cancel_optional()
             self._worker.set_adb_confirmation(False)
             self._worker.set_vc_confirmation(False)
+            self._worker.set_vcam_confirmation(False)
             self._worker.wait(5000)
         super().closeEvent(event)

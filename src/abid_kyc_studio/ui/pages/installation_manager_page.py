@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 from abid_kyc_studio.core.config import ConfigManager
 from abid_kyc_studio.core.logger import get_log_manager
 from abid_kyc_studio.core.network import check_connectivity
+from abid_kyc_studio.diagnostics.virtual_camera import VirtualCameraManager
 from abid_kyc_studio.imaging.model_manager import LocalModelInfo, LocalModelManager
 from abid_kyc_studio.imaging.quality_ai import get_loaded_model_count, unload_cached_models
 from abid_kyc_studio.installer_mgr.manager import (
@@ -53,6 +54,14 @@ class _RepairWorker(QThread):
         elif self.component_key == "adb":
             ok, msg = self.installer.download_and_install_adb(
                 progress_cb=lambda pct, _sz, txt: self.progress.emit(pct, txt)
+            )
+            self.finished_repair.emit(ok, msg)
+        elif self.component_key == "virtual_camera":
+            mgr = VirtualCameraManager()
+            rel = mgr.fetch_latest_obs_release()
+            ok, msg = mgr.install_obs_virtual_camera(
+                release=rel,
+                progress_cb=lambda pct, _sz, txt: self.progress.emit(pct, txt),
             )
             self.finished_repair.emit(ok, msg)
         elif self.pip_pkg:
@@ -371,6 +380,25 @@ class InstallationManagerPage(QWidget):
                 self,
                 "Confirm ADB Download",
                 "Download and install official Google Android Platform-Tools (ADB) over HTTPS?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            )
+            if confirm != QMessageBox.StandardButton.Yes:
+                return
+        elif st.spec.key == "virtual_camera":
+            if st.installed:
+                QMessageBox.information(
+                    self,
+                    "Already Installed",
+                    f"OBS Virtual Camera ({st.version}) is already installed and registered.",
+                )
+                return
+            mgr = VirtualCameraManager()
+            rel = mgr.fetch_latest_obs_release()
+            confirm = QMessageBox.question(
+                self,
+                "Confirm Signed OBS Virtual Camera Install",
+                f"Download and install official signed OBS Studio {rel.version} ({rel.size_mb_label})?\n"
+                "Authenticode digital signature will be verified before installation.",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             )
             if confirm != QMessageBox.StandardButton.Yes:

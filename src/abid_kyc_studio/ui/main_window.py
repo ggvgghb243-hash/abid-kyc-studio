@@ -27,6 +27,7 @@ from abid_kyc_studio.ui.pages.installation_manager_page import InstallationManag
 from abid_kyc_studio.ui.pages.logs_page import LogsPage
 from abid_kyc_studio.ui.pages.quality_ai_page import QualityAIPage
 from abid_kyc_studio.ui.pages.settings_page import SettingsPage
+from abid_kyc_studio.ui.pages.virtual_camera_page import VirtualCameraPage
 
 
 class MainWindow(QMainWindow):
@@ -80,6 +81,7 @@ class MainWindow(QMainWindow):
         self.page_emulator = EmulatorManagerPage(self.config_mgr)
         self.page_devices = DeviceDiagnosticsPage(self.config_mgr)
         self.page_camera = CameraDiagnosticsPage()
+        self.page_vcam = VirtualCameraPage(self.config_mgr)
         self.page_installer = InstallationManagerPage(self.config_mgr)
         self.page_logs = LogsPage(self.config_mgr)
         self.page_settings = SettingsPage(self.config_mgr)
@@ -92,6 +94,7 @@ class MainWindow(QMainWindow):
             ("Emulator Manager", self.page_emulator),
             ("Device Diagnostics", self.page_devices),
             ("Camera Diagnostics", self.page_camera),
+            ("Virtual Camera Manager", self.page_vcam),
             ("Installation Manager", self.page_installer),
             ("Logs", self.page_logs),
             ("Settings", self.page_settings),
@@ -129,6 +132,8 @@ class MainWindow(QMainWindow):
         current = self.stack.currentWidget()
         if current is self.page_dashboard:
             self.page_dashboard.refresh_status()
+        elif current is self.page_vcam:
+            self.page_vcam.refresh_status()
         elif current is self.page_installer:
             self.page_installer.refresh_components()
         elif current is self.page_logs:
@@ -149,6 +154,7 @@ class MainWindow(QMainWindow):
             self.page_emulator,
             self.page_devices,
             self.page_camera,
+            self.page_vcam,
             self.page_installer,
         ):
             page.shutdown()

@@ -115,6 +115,16 @@ MANAGED_COMPONENTS: tuple[ComponentSpec, ...] = (
         min_version=None,
         description="Official Google Platform-Tools ADB binary for LDPlayer diagnostics.",
     ),
+    ComponentSpec(
+        key="virtual_camera",
+        display_name="OBS Virtual Camera (Signed DirectShow)",
+        category="Virtual Camera",
+        required=False,
+        import_name=None,
+        pip_package=None,
+        min_version=None,
+        description="Optional signed DirectShow virtual camera via official OBS Studio installer.",
+    ),
 )
 
 

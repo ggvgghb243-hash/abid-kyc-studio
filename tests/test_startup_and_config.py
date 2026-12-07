@@ -66,5 +66,5 @@ def test_app_startup_self_check(tmp_path: Path, monkeypatch) -> None:
     app = QApplication.instance()
     assert app is not None
     win = MainWindow(ConfigManager(tmp_path / "cfg.json"))
-    assert win.stack.count() == 10
+    assert win.stack.count() == 11
     win.close()

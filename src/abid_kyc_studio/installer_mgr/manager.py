@@ -32,6 +32,7 @@ from abid_kyc_studio.core.logger import get_log_manager
 from abid_kyc_studio.core.system_info import SystemCheckResult, detect_vc_redist_x64, inspect_system
 from abid_kyc_studio.diagnostics.adb_manager import discover_adb
 from abid_kyc_studio.diagnostics.ldplayer import find_ldplayer_install_dirs
+from abid_kyc_studio.diagnostics.virtual_camera import VirtualCameraManager, detect_virtual_cameras
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -71,9 +72,10 @@ BOOTSTRAP_STEPS: tuple[tuple[int, str, str], ...] = (
     (5, "Installing application dependencies", "PySide6 / NumPy / Pillow"),
     (6, "Installing computer vision components", "OpenCV / MediaPipe / ONNX"),
     (7, "Configuring ADB integration", "Android Platform-Tools"),
-    (8, "Preparing application assets", "Folders & Configuration"),
-    (9, "Verifying installed dependencies", "Import & Integrity Verification"),
-    (10, "Finalizing installation", "ABID KYC STUDIO"),
+    (8, "Checking virtual camera driver", "OBS Virtual Camera (Signed)"),
+    (9, "Preparing application assets", "Folders & Configuration"),
+    (10, "Verifying installed dependencies", "Import & Integrity Verification"),
+    (11, "Finalizing installation", "ABID KYC STUDIO"),
 )
 
 
@@ -168,6 +170,18 @@ def inspect_all_components(custom_adb_path: str = "", custom_ld_path: str = "") 
                     version=adb_res.version if adb_res.found else "Not installed",
                     status_label=f"Ready ({adb_res.source})" if adb_res.found else "Optional / Missing",
                     location=str(adb_res.adb_path) if adb_res.adb_path else "",
+                    can_repair=True,
+                )
+            )
+        elif spec.key == "virtual_camera":
+            vc_cam = detect_virtual_cameras()
+            statuses.append(
+                ComponentStatus(
+                    spec=spec,
+                    installed=vc_cam.obs_functioning,
+                    version=vc_cam.obs_version,
+                    status_label=vc_cam.summary_status,
+                    location=vc_cam.obs_dll_path or vc_cam.obs_install_dir,
                     can_repair=True,
                 )
             )
@@ -424,6 +438,7 @@ class DependencyInstaller:
         core_ready = all(statuses[k].installed for k in ("pyside6", "numpy", "pillow"))
         cv_ready = statuses["opencv"].installed and statuses["mediapipe"].installed and statuses["onnxruntime"].installed
         adb_st = statuses["adb"]
+        vcam_st = statuses["virtual_camera"]
 
         plan: list[BootstrapStepState] = []
         for num, title, comp in BOOTSTRAP_STEPS:
@@ -456,12 +471,16 @@ class DependencyInstaller:
                 detail = f"Already installed ({adb_st.location})" if adb_st.installed else "Optional HTTPS download (~7 MB)"
                 size_text = "0 MB" if adb_st.installed else "~7 MB"
             elif num == 8:
+                version = vcam_st.version if vcam_st.installed else "Optional"
+                detail = f"Already registered ({vcam_st.status_label})" if vcam_st.installed else "Optional signed OBS Virtual Camera (~185 MB)"
+                size_text = "0 MB" if vcam_st.installed else "~185 MB"
+            elif num == 9:
                 version = "Ready"
                 detail = "Verify AppData, Documents, Models, and Tools folders"
-            elif num == 9:
+            elif num == 10:
                 version = "Pending"
                 detail = "Run final module import & integrity checks"
-            elif num == 10:
+            elif num == 11:
                 version = "1.0.0"
                 detail = "Save setup state & finalize registration"
 
@@ -487,6 +506,8 @@ class DependencyInstaller:
         confirm_vc_redist: Callable[[], bool] | None = None,
         include_optional_adb: bool = True,
         cancel_optional_event: threading.Event | None = None,
+        include_optional_vcam: bool = False,
+        confirm_optional_vcam: Callable[[str, str], bool] | None = None,
     ) -> bool:
         """Execute all 10 transparent bootstrap verification & installation steps."""
         self.inst_log.info("Starting 10-step ABID KYC STUDIO bootstrap sequence.")
@@ -688,16 +709,73 @@ class DependencyInstaller:
                     size_text="0 MB",
                 )
 
-        # Step 8: Preparing application assets
-        report(8, "Installing", "Creating local workspace, logs, and model directories...", 50)
+        # Step 8: Virtual Camera Driver detection & optional signed installation
+        report(8, "Installing", "Detecting DirectShow virtual camera drivers...", 20)
+        vcam = detect_virtual_cameras()
+        if vcam.obs_functioning:
+            report(
+                8,
+                "Skipped",
+                f"OBS Virtual Camera already installed & functioning ({vcam.obs_version}) — skipped.",
+                100,
+                version=vcam.obs_version,
+                size_text="0 MB",
+            )
+        elif not include_optional_vcam:
+            note = (
+                "Unsigned Unity Capture detected (not managed). "
+                if vcam.unity_capture_detected
+                else ""
+            )
+            report(
+                8,
+                "Skipped",
+                f"{note}Optional OBS Virtual Camera skipped (manage anytime in Virtual Camera Manager).",
+                100,
+                version="Skipped",
+                size_text="0 MB",
+            )
+        else:
+            vcam_mgr = VirtualCameraManager()
+            rel = vcam_mgr.fetch_latest_obs_release()
+            approved = confirm_optional_vcam(rel.version, rel.size_mb_label) if confirm_optional_vcam else False
+            if not approved:
+                report(
+                    8,
+                    "Skipped",
+                    "Virtual camera installation skipped by user.",
+                    100,
+                    version="Skipped",
+                    size_text="0 MB",
+                )
+            else:
+                def on_vcam_prog(pct: int, sz: str, msg: str) -> None:
+                    report(8, "Installing", msg, pct, version=rel.version, size_text=sz)
+
+                ok, msg = vcam_mgr.install_obs_virtual_camera(
+                    release=rel,
+                    progress_cb=on_vcam_prog,
+                    cancel_event=cancel_optional_event,
+                )
+                if not ok:
+                    if msg == "Cancelled by user":
+                        report(8, "Skipped", "Optional virtual camera download cancelled by user.", 100, version="Cancelled", size_text="0 MB")
+                    else:
+                        report(8, "Failed", "Virtual camera installation failed.", 100, error_detail=msg)
+                        return False
+                else:
+                    report(8, "Completed", msg, 100, version=rel.version, size_text=rel.size_mb_label)
+
+        # Step 9: Preparing application assets
+        report(9, "Installing", "Creating local workspace, logs, and model directories...", 50)
         get_app_data_dir()
         get_documents_dir()
         get_models_dir()
         get_tools_dir()
-        report(8, "Completed", "Application directories and configuration prepared.", 100, version="Ready")
+        report(9, "Completed", "Application directories and configuration prepared.", 100, version="Ready")
 
-        # Step 9: Verifying installed dependencies
-        report(9, "Installing", "Running final import and component integrity checks...", 50)
+        # Step 10: Verifying installed dependencies
+        report(10, "Installing", "Running final import and component integrity checks...", 50)
         final_statuses = inspect_all_components(
             self.config_manager.config.custom_adb_path,
             self.config_manager.config.custom_ldplayer_path,
@@ -705,14 +783,14 @@ class DependencyInstaller:
         missing_required = [s.spec.display_name for s in final_statuses if s.spec.required and not s.installed]
         if missing_required:
             err = "Missing required dependencies after setup: " + ", ".join(missing_required)
-            report(9, "Failed", err, 100, error_detail=err)
+            report(10, "Failed", err, 100, error_detail=err)
             return False
-        report(9, "Completed", "All required application dependencies verified.", 100, version="Verified")
+        report(10, "Completed", "All required application dependencies verified.", 100, version="Verified")
 
-        # Step 10: Finalizing installation
-        report(10, "Installing", "Saving setup completion state...", 60)
+        # Step 11: Finalizing installation
+        report(11, "Installing", "Saving setup completion state...", 60)
         self.config_manager.config.bootstrap_completed = True
         self.config_manager.save()
-        self.inst_log.info("10-step bootstrap sequence completed successfully.")
-        report(10, "Completed", "ABID KYC STUDIO is ready to launch.", 100, version="1.0.0")
+        self.inst_log.info("11-step bootstrap sequence completed successfully.")
+        report(11, "Completed", "ABID KYC STUDIO is ready to launch.", 100, version="1.0.0")
         return True
