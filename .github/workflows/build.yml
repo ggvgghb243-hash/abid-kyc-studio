@@ -73,6 +73,56 @@ jobs:
           }
           Get-Item $setup | Select-Object Name, Length, LastWriteTime
 
+      - name: Test installed app in isolated clean Windows environment (no Python on PATH)
+        shell: pwsh
+        run: |
+          $installDir = "C:\CleanTestInstall\ABID KYC STUDIO"
+          $setupExe = Resolve-Path "dist/ABID-KYC-STUDIO-Setup.exe"
+          $docsDir = Join-Path $env:USERPROFILE "Documents\ABID KYC STUDIO"
+          New-Item -ItemType Directory -Force -Path $docsDir | Out-Null
+          $keepFile = Join-Path $docsDir "user_document_preserve_test.txt"
+          "Preserve user document on uninstall" | Set-Content -Path $keepFile -Encoding UTF8
+
+          Start-Process -FilePath $setupExe -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=`"$installDir`"" -Wait -NoNewWindow
+          $installedExe = Join-Path $installDir "ABID-KYC-STUDIO.exe"
+          if (!(Test-Path $installedExe)) {
+            throw "Installed executable missing at $installedExe"
+          }
+
+          # Strip Python/pip/Node/dev tools from PATH to simulate a clean Windows 10/11 PC
+          $origPath = $env:PATH
+          $origPyPath = $env:PYTHONPATH
+          $origPyHome = $env:PYTHONHOME
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $env:PYTHONPATH = ""
+          $env:PYTHONHOME = ""
+          $env:QT_QPA_PLATFORM = "offscreen"
+
+          try {
+            & $installedExe --verify-bundle
+            if ($LASTEXITCODE -ne 0) {
+              throw "Installed bundle verification failed with exit code $LASTEXITCODE"
+            }
+          } finally {
+            $env:PATH = $origPath
+            $env:PYTHONPATH = $origPyPath
+            $env:PYTHONHOME = $origPyHome
+          }
+
+          # Verify clean uninstallation while preserving user documents
+          $uninstaller = Join-Path $installDir "unins000.exe"
+          if (!(Test-Path $uninstaller)) {
+            throw "Uninstaller missing at $uninstaller"
+          }
+          Start-Process -FilePath $uninstaller -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait -NoNewWindow
+          if (Test-Path $installedExe) {
+            throw "Uninstaller failed to remove $installedExe"
+          }
+          if (!(Test-Path $keepFile)) {
+            throw "Uninstaller deleted user document $keepFile!"
+          }
+          Remove-Item -Path $keepFile -Force -ErrorAction SilentlyContinue
+
       - name: Upload Windows Setup Installer artifact
         uses: actions/upload-artifact@v4
         with:

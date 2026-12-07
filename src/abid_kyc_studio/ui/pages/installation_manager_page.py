@@ -38,7 +38,12 @@ class _RepairWorker(QThread):
         self.pip_pkg = pip_pkg
 
     def run(self) -> None:
-        if self.component_key == "adb":
+        if self.component_key == "vc_redist":
+            ok, msg = self.installer.install_vc_redist_x64(
+                progress_cb=lambda pct, _sz, txt: self.progress.emit(pct, txt)
+            )
+            self.finished_repair.emit(ok, msg)
+        elif self.component_key == "adb":
             ok, msg = self.installer.download_and_install_adb(
                 progress_cb=lambda pct, _sz, txt: self.progress.emit(pct, txt)
             )
@@ -150,7 +155,23 @@ class InstallationManagerPage(QWidget):
             QMessageBox.information(self, "Select Component", "Select a component row first.")
             return
         st = self._statuses[row]
-        if st.spec.key == "adb":
+        if st.spec.key == "vc_redist":
+            if st.installed:
+                QMessageBox.information(
+                    self,
+                    "Already Installed",
+                    f"Microsoft Visual C++ x64 Runtime ({st.version}) is already installed.",
+                )
+                return
+            confirm = QMessageBox.question(
+                self,
+                "Confirm Microsoft VC++ Runtime Install",
+                "Download and install official Microsoft Visual C++ 2015-2022 x64 Redistributable over HTTPS?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            )
+            if confirm != QMessageBox.StandardButton.Yes:
+                return
+        elif st.spec.key == "adb":
             confirm = QMessageBox.question(
                 self,
                 "Confirm ADB Download",

@@ -14,6 +14,7 @@ APP_DESCRIPTION = "Windows Desktop Environment for Identity-Document Preparation
 APP_REGISTRY_UNINSTALL_NAME = "ABID KYC STUDIO"
 
 ADB_PLATFORM_TOOLS_URL = "https://dl.google.com/android/repository/platform-tools-latest-windows.zip"
+VC_REDIST_X64_URL = "https://aka.ms/vs/17/release/vc_redist.x64.exe"
 MIN_DISK_SPACE_MB = 500
 MIN_IMAGE_WIDTH = 600
 MIN_IMAGE_HEIGHT = 400
@@ -93,6 +94,16 @@ MANAGED_COMPONENTS: tuple[ComponentSpec, ...] = (
         pip_package="onnxruntime",
         min_version="1.17.0",
         description="Hardware-independent local ONNX model execution runtime.",
+    ),
+    ComponentSpec(
+        key="vc_redist",
+        display_name="Microsoft Visual C++ 2015-2022 x64 Runtime",
+        category="Windows Runtime",
+        required=True,
+        import_name=None,
+        pip_package=None,
+        min_version="14.20",
+        description="Required native C++ runtime DLLs for OpenCV, Qt6, MediaPipe, and ONNX Runtime on clean Windows.",
     ),
     ComponentSpec(
         key="adb",

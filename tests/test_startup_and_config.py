@@ -60,6 +60,9 @@ def test_app_startup_self_check(tmp_path: Path, monkeypatch) -> None:
     exit_code = run_app(["--self-check"])
     assert exit_code == 0
 
+    verify_code = run_app(["--verify-bundle"])
+    assert verify_code == 0
+
     app = QApplication.instance()
     assert app is not None
     win = MainWindow(ConfigManager(tmp_path / "cfg.json"))

@@ -23,6 +23,8 @@ def test_inspect_components_reports_installed_core() -> None:
     assert statuses["pyside6"].installed
     assert statuses["numpy"].installed
     assert statuses["pillow"].installed
+    assert "vc_redist" in statuses
+    assert statuses["vc_redist"].installed
 
 
 def test_bootstrap_pipeline_emits_steps_and_respects_skip(tmp_path: Path, monkeypatch) -> None:

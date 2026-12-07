@@ -33,6 +33,7 @@ from abid_kyc_studio.installer_mgr.manager import (
 class _BootstrapWorker(QThread):
     step_updated = Signal(object)
     adb_confirm_requested = Signal()
+    vc_confirm_requested = Signal()
     finished_signal = Signal(bool)
 
     def __init__(self, installer: DependencyInstaller, allow_pip: bool = True) -> None:
@@ -41,10 +42,16 @@ class _BootstrapWorker(QThread):
         self.allow_pip = allow_pip
         self._adb_event = threading.Event()
         self._adb_choice = False
+        self._vc_event = threading.Event()
+        self._vc_choice = False
 
     def set_adb_confirmation(self, accepted: bool) -> None:
         self._adb_choice = accepted
         self._adb_event.set()
+
+    def set_vc_confirmation(self, accepted: bool) -> None:
+        self._vc_choice = accepted
+        self._vc_event.set()
 
     def _ask_adb_confirm(self) -> bool:
         self._adb_event.clear()
@@ -52,11 +59,18 @@ class _BootstrapWorker(QThread):
         self._adb_event.wait()
         return self._adb_choice
 
+    def _ask_vc_confirm(self) -> bool:
+        self._vc_event.clear()
+        self.vc_confirm_requested.emit()
+        self._vc_event.wait()
+        return self._vc_choice
+
     def run(self) -> None:
         ok = self.installer.run_bootstrap_pipeline(
             emit_step=lambda state: self.step_updated.emit(state),
             confirm_optional_adb=self._ask_adb_confirm,
             allow_pip_install=self.allow_pip,
+            confirm_vc_redist=self._ask_vc_confirm,
         )
         self.finished_signal.emit(ok)
 
@@ -187,8 +201,22 @@ class BootstrapWizardDialog(QDialog):
         self._worker = _BootstrapWorker(self.installer, allow_pip=True)
         self._worker.step_updated.connect(self._on_step_updated)
         self._worker.adb_confirm_requested.connect(self._on_adb_confirm)
+        self._worker.vc_confirm_requested.connect(self._on_vc_confirm)
         self._worker.finished_signal.connect(self._on_finished)
         self._worker.start()
+
+    def _on_vc_confirm(self) -> None:
+        reply = QMessageBox.question(
+            self,
+            "Windows Runtime Component Required",
+            "Microsoft Visual C++ 2015-2022 x64 Runtime DLLs were not detected on this Windows PC.\n\n"
+            "Would you like to download and install the official Microsoft VC++ x64 Redistributable "
+            "(verified via HTTPS and Authenticode digital signature)?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if self._worker:
+            self._worker.set_vc_confirmation(reply == QMessageBox.StandardButton.Yes)
 
     def _on_adb_confirm(self) -> None:
         reply = QMessageBox.question(
@@ -251,5 +279,6 @@ class BootstrapWizardDialog(QDialog):
         self.log_mgr.unsubscribe(self._on_log_line)
         if self._worker and self._worker.isRunning():
             self._worker.set_adb_confirmation(False)
+            self._worker.set_vc_confirmation(False)
             self._worker.wait(5000)
         super().closeEvent(event)

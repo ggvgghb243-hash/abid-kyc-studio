@@ -19,6 +19,7 @@ from abid_kyc_studio.core.config import ConfigManager
 from abid_kyc_studio.core.constants import (
     ADB_PLATFORM_TOOLS_URL,
     MANAGED_COMPONENTS,
+    VC_REDIST_X64_URL,
     ComponentSpec,
     get_app_data_dir,
     get_documents_dir,
@@ -27,7 +28,7 @@ from abid_kyc_studio.core.constants import (
     is_frozen,
 )
 from abid_kyc_studio.core.logger import get_log_manager
-from abid_kyc_studio.core.system_info import SystemCheckResult, inspect_system
+from abid_kyc_studio.core.system_info import SystemCheckResult, detect_vc_redist_x64, inspect_system
 from abid_kyc_studio.diagnostics.adb_manager import discover_adb
 from abid_kyc_studio.diagnostics.ldplayer import find_ldplayer_install_dirs
 
@@ -116,14 +117,17 @@ def check_python_package(spec: ComponentSpec) -> ComponentStatus:
         ver = str(ver or "Installed")
         compatible = is_version_compatible(ver, spec.min_version)
         location = str(getattr(mod, "__file__", "Bundled"))
-        status_label = "Installed (Compatible)" if compatible else f"Outdated (< {spec.min_version})"
+        if is_frozen():
+            status_label = "Bundled (Self-Contained)" if compatible else f"Bundled (< {spec.min_version})"
+        else:
+            status_label = "Installed (Compatible)" if compatible else f"Outdated (< {spec.min_version})"
         return ComponentStatus(
             spec=spec,
             installed=True,
             version=ver,
             status_label=status_label,
             location=location,
-            can_repair=(not is_frozen()) or (not compatible),
+            can_repair=not is_frozen(),
         )
     except ImportError:
         return ComponentStatus(
@@ -142,7 +146,19 @@ def inspect_all_components(custom_adb_path: str = "", custom_ld_path: str = "") 
     ld_dirs = find_ldplayer_install_dirs(custom_ld_path or None)
 
     for spec in MANAGED_COMPONENTS:
-        if spec.key == "adb":
+        if spec.key == "vc_redist":
+            vc = detect_vc_redist_x64()
+            statuses.append(
+                ComponentStatus(
+                    spec=spec,
+                    installed=vc.installed,
+                    version=vc.version,
+                    status_label=f"Installed ({vc.source})" if vc.installed else f"Missing: {', '.join(vc.missing_dlls)}",
+                    location=vc.source,
+                    can_repair=not vc.installed,
+                )
+            )
+        elif spec.key == "adb":
             adb_res = discover_adb(custom_path=custom_adb_path or None, ldplayer_dirs=ld_dirs)
             statuses.append(
                 ComponentStatus(
@@ -278,11 +294,90 @@ class DependencyInstaller:
             self.inst_log.error("ADB download/install failed: %s", exc)
             return False, str(exc)
 
+    def install_vc_redist_x64(
+        self,
+        progress_cb: Callable[[int, str, str], None] | None = None,
+    ) -> tuple[bool, str]:
+        """Download official Microsoft VC++ 2015-2022 x64 Redistributable over HTTPS and verify signature."""
+        vc = detect_vc_redist_x64()
+        if vc.installed:
+            return True, f"VC++ 2015-2022 x64 Runtime already installed ({vc.version}); skipped."
+
+        if not VC_REDIST_X64_URL.startswith("https://"):
+            return False, "Refusing insecure non-HTTPS URL for VC++ Redistributable."
+
+        installer_path = get_tools_dir() / "vc_redist.x64.exe"
+        self.inst_log.info("Downloading Microsoft VC++ x64 Redistributable from %s", VC_REDIST_X64_URL)
+        try:
+            ssl_ctx = ssl.create_default_context()
+            req = urllib.request.Request(
+                VC_REDIST_X64_URL,
+                headers={"User-Agent": "ABID-KYC-STUDIO/1.0"},
+            )
+            with urllib.request.urlopen(req, context=ssl_ctx, timeout=45.0) as resp:
+                total_header = resp.headers.get("Content-Length")
+                total_bytes = int(total_header) if total_header and total_header.isdigit() else 0
+                size_label = f"{total_bytes / (1024 * 1024):.1f} MB" if total_bytes > 0 else "Unknown size"
+                hasher = hashlib.sha256()
+                downloaded = 0
+                installer_path.parent.mkdir(parents=True, exist_ok=True)
+                with installer_path.open("wb") as fh:
+                    while True:
+                        chunk = resp.read(65536)
+                        if not chunk:
+                            break
+                        fh.write(chunk)
+                        hasher.update(chunk)
+                        downloaded += len(chunk)
+                        if progress_cb:
+                            pct = int(min(70, (downloaded * 70) / total_bytes)) if total_bytes > 0 else 35
+                            progress_cb(pct, size_label, f"Downloading VC++ Runtime ({downloaded / (1024 * 1024):.1f} MB)...")
+
+            sha256_hex = hasher.hexdigest()
+            self.inst_log.info("Downloaded vc_redist.x64.exe SHA-256: %s", sha256_hex)
+
+            if progress_cb:
+                progress_cb(75, size_label, "Verifying Microsoft digital signature...")
+
+            sig_cmd = f"(Get-AuthenticodeSignature -LiteralPath '{str(installer_path).replace(chr(39), chr(39)*2)}').Status"
+            sig_proc = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", sig_cmd],
+                capture_output=True,
+                timeout=20.0,
+                shell=False,
+                creationflags=CREATE_NO_WINDOW,
+            )
+            sig_status = sig_proc.stdout.decode("utf-8", errors="replace").strip()
+            if sig_status != "Valid":
+                installer_path.unlink(missing_ok=True)
+                return False, f"Digital signature verification failed for vc_redist.x64.exe (status={sig_status})."
+
+            if progress_cb:
+                progress_cb(85, size_label, "Installing Microsoft VC++ x64 Runtime...")
+            proc = subprocess.run(
+                [str(installer_path), "/install", "/passive", "/norestart"],
+                capture_output=True,
+                timeout=180.0,
+                shell=False,
+                creationflags=CREATE_NO_WINDOW,
+            )
+            installer_path.unlink(missing_ok=True)
+            # 0 = success, 3010 = success (restart recommended), 1638 = newer version already installed
+            if proc.returncode in (0, 3010, 1638):
+                if progress_cb:
+                    progress_cb(100, size_label, "VC++ 2015-2022 x64 Runtime installed.")
+                return True, f"Installed VC++ x64 Runtime (exit code {proc.returncode}, SHA-256: {sha256_hex[:12]}...)."
+            return False, f"vc_redist.x64.exe exited with code {proc.returncode}."
+        except (urllib.error.URLError, OSError, subprocess.SubprocessError) as exc:
+            self.inst_log.error("VC++ Redistributable install failed: %s", exc)
+            return False, str(exc)
+
     def run_bootstrap_pipeline(
         self,
         emit_step: Callable[[BootstrapStepState], None],
         confirm_optional_adb: Callable[[], bool],
         allow_pip_install: bool = True,
+        confirm_vc_redist: Callable[[], bool] | None = None,
     ) -> bool:
         """Execute all 10 transparent bootstrap verification & installation steps."""
         self.inst_log.info("Starting 10-step ABID KYC STUDIO bootstrap sequence.")
@@ -353,10 +448,33 @@ class DependencyInstaller:
             report(3, "Failed", "Insufficient disk space.", 100, error_detail=msg)
             return False
 
-        # Step 4: Runtime components (never auto-download Python if bundled)
-        report(4, "Installing", "Checking Python / bundled runtime...", 50)
+        # Step 4: Runtime components (never auto-download Python if bundled; verify VC++ x64 runtime)
+        report(4, "Installing", "Checking bundled Python runtime and Windows VC++ x64 Runtime...", 30)
         runtime_mode = "Bundled PyInstaller Runtime" if sys_info.is_bundled_runtime else f"Python {sys_info.python_version}"
-        report(4, "Completed", f"Active runtime: {runtime_mode} (no extra interpreter download required).", 100, version=sys_info.python_version)
+        vc = sys_info.vc_runtime
+        if vc.installed:
+            report(
+                4,
+                "Completed",
+                f"{runtime_mode} + VC++ x64 Runtime ({vc.version}) verified — no extra runtime download needed.",
+                100,
+                version=f"{sys_info.python_version} / VC++ {vc.version}",
+            )
+        else:
+            should_install_vc = confirm_vc_redist() if confirm_vc_redist else False
+            if should_install_vc:
+                ok, msg = self.install_vc_redist_x64(
+                    progress_cb=lambda pct, sz, txt: report(4, "Installing", txt, pct, version="VC++ x64", size_text=sz)
+                )
+                if not ok:
+                    report(4, "Failed", "Missing Windows VC++ 2015-2022 x64 Runtime.", 100, error_detail=msg)
+                    return False
+                report(4, "Completed", f"{runtime_mode} + {msg}", 100, version=sys_info.python_version)
+            else:
+                missing_str = ", ".join(vc.missing_dlls) or "vcruntime140_1.dll"
+                msg = f"Missing Windows VC++ 2015-2022 x64 Runtime ({missing_str})."
+                report(4, "Failed", msg, 100, error_detail=msg)
+                return False
 
         # Step 5: Core application dependencies (PySide6, NumPy, Pillow)
         report(5, "Installing", "Inspecting PySide6, NumPy, and Pillow...", 20)
