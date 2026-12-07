@@ -25,6 +25,7 @@ from abid_kyc_studio.ui.pages.emulator_page import EmulatorManagerPage
 from abid_kyc_studio.ui.pages.image_studio_page import ImageStudioPage
 from abid_kyc_studio.ui.pages.installation_manager_page import InstallationManagerPage
 from abid_kyc_studio.ui.pages.logs_page import LogsPage
+from abid_kyc_studio.ui.pages.portrait_studio_page import PortraitStudioPage
 from abid_kyc_studio.ui.pages.quality_ai_page import QualityAIPage
 from abid_kyc_studio.ui.pages.settings_page import SettingsPage
 from abid_kyc_studio.ui.pages.virtual_camera_page import VirtualCameraPage
@@ -78,6 +79,7 @@ class MainWindow(QMainWindow):
         self.page_dashboard = DashboardPage(self.config_mgr)
         self.page_studio = ImageStudioPage(self.config_mgr)
         self.page_quality = QualityAIPage(self.config_mgr)
+        self.page_portrait = PortraitStudioPage()
         self.page_emulator = EmulatorManagerPage(self.config_mgr)
         self.page_devices = DeviceDiagnosticsPage(self.config_mgr)
         self.page_camera = CameraDiagnosticsPage()
@@ -91,6 +93,7 @@ class MainWindow(QMainWindow):
             ("Dashboard", self.page_dashboard),
             ("Image Studio", self.page_studio),
             ("Image Quality AI", self.page_quality),
+            ("AI Portrait Studio", self.page_portrait),
             ("Emulator Manager", self.page_emulator),
             ("Device Diagnostics", self.page_devices),
             ("Camera Diagnostics", self.page_camera),
@@ -151,6 +154,7 @@ class MainWindow(QMainWindow):
         for page in (
             self.page_dashboard,
             self.page_quality,
+            self.page_portrait,
             self.page_emulator,
             self.page_devices,
             self.page_camera,

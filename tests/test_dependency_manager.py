@@ -41,9 +41,9 @@ def test_bootstrap_pipeline_emits_steps_and_respects_skip(tmp_path: Path, monkey
     )
     step_nums = {e.step_number for e in events}
     assert {1, 2, 3, 4, 5}.issubset(step_nums)
-    # If OpenCV is present (like in CI), all 10 steps complete cleanly
+    # If OpenCV is present (like in CI), all 11 steps complete cleanly
     if ok:
-        assert step_nums == set(range(1, 11))
+        assert step_nums == set(range(1, 12))
         assert cfg.config.bootstrap_completed
 
 
