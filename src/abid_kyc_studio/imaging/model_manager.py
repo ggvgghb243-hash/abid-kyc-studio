@@ -87,6 +87,18 @@ LIGHTWEIGHT_MODEL_CATALOG: tuple[ModelSpec, ...] = (
         description="Ultra-fast bundled local face localization & landmark model.",
     ),
     ModelSpec(
+        key="mediapipe_face_landmarker",
+        name="MediaPipe 3D FaceLandmarker (478 Landmarks)",
+        version="1.0",
+        engine="MediaPipe XNNPACK CPU",
+        license_name="Apache-2.0",
+        estimated_size_mb=3.58,
+        bundled=True,
+        filename="face_landmarker.task",
+        download_url="https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
+        description="Official 478-landmark 3D face mesh, pose matrix, and iris tracking model.",
+    ),
+    ModelSpec(
         key="yunet_face_onnx",
         name="YuNet Lightweight Face Detector (ONNX)",
         version="2023.03",
@@ -175,11 +187,15 @@ class LocalModelManager:
                 if mp is not None:
                     mp_dir = Path(mp.__file__).resolve().parent
                     matches = list(mp_dir.rglob("face_detection*.tflite"))
-                    size = matches[0].stat().st_size if matches else int(spec.estimated_size_mb * 1024 * 1024)
-                    loc = str(matches[0]) if matches else str(mp_dir)
-                    results.append(LocalModelInfo(spec, True, size, loc, "Bundled (MediaPipe)"))
+                    if matches:
+                        results.append(LocalModelInfo(spec, True, matches[0].stat().st_size, str(matches[0]), "Bundled (MediaPipe)"))
+                        continue
+                # Fallback to bundled task model if MediaPipe 1.x removed legacy tflite
+                bundled_task = self.bundle_models_dir / "face_landmarker.task"
+                if bundled_task.exists():
+                    results.append(LocalModelInfo(spec, True, bundled_task.stat().st_size, str(bundled_task), "MediaPipe Tasks Active"))
                 else:
-                    results.append(LocalModelInfo(spec, False, 0, "", "MediaPipe Not Installed"))
+                    results.append(LocalModelInfo(spec, mp is not None, 0, "", "MediaPipe Tasks Runtime" if mp is not None else "MediaPipe Not Installed"))
                 continue
 
             # Check local user cache first, then bundled assets/models

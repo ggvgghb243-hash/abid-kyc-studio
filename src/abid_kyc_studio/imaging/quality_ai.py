@@ -13,6 +13,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
+from abid_kyc_studio.core.constants import get_bundle_dir, get_models_dir
 from abid_kyc_studio.core.system_info import get_process_memory_mb, get_system_memory_status
 from abid_kyc_studio.imaging.model_manager import LocalModelManager
 
@@ -116,14 +117,38 @@ class _LazyModelCache:
         return self.haar_classifier
 
     def get_mediapipe_detector(self) -> Any | None:
-        if mp is None or not hasattr(mp, "solutions") or not hasattr(mp.solutions, "face_detection"):
+        if mp is None:
             return None
-        if self.mediapipe_detector is None:
-            self.mediapipe_detector = mp.solutions.face_detection.FaceDetection(
-                model_selection=1,
-                min_detection_confidence=0.5,
+        if self.mediapipe_detector is not None:
+            return self.mediapipe_detector
+
+        # Modern MediaPipe Tasks FaceLandmarker (mediapipe >= 0.10.30 / 1.x)
+        task_candidates = [
+            get_models_dir() / "face_landmarker.task",
+            get_bundle_dir() / "assets" / "models" / "face_landmarker.task",
+        ]
+        task_file = next((p for p in task_candidates if p.exists()), None)
+        if task_file is not None and hasattr(mp, "tasks"):
+            try:
+                from mediapipe.tasks import python as mp_python  # type: ignore
+                from mediapipe.tasks.python import vision as mp_vision  # type: ignore
+
+                opts = mp_vision.FaceLandmarkerOptions(
+                    base_options=mp_python.BaseOptions(model_asset_path=str(task_file)),
+                    num_faces=1,
+                )
+                self.mediapipe_detector = ("tasks", mp_vision.FaceLandmarker.create_from_options(opts))
+                return self.mediapipe_detector
+            except Exception:
+                pass
+
+        if hasattr(mp, "solutions") and hasattr(mp.solutions, "face_detection"):
+            self.mediapipe_detector = (
+                "solutions",
+                mp.solutions.face_detection.FaceDetection(model_selection=1, min_detection_confidence=0.5),
             )
-        return self.mediapipe_detector
+            return self.mediapipe_detector
+        return None
 
     def get_onnx_session(self, model_path: Path, max_threads: int = 2) -> Any | None:
         if ort is None or not model_path.exists():
@@ -154,7 +179,8 @@ class _LazyModelCache:
         self.haar_classifier = None
         if self.mediapipe_detector is not None:
             try:
-                self.mediapipe_detector.close()
+                det_obj = self.mediapipe_detector[1] if isinstance(self.mediapipe_detector, tuple) else self.mediapipe_detector
+                det_obj.close()
             except Exception:
                 pass
             self.mediapipe_detector = None
@@ -209,7 +235,27 @@ def _detect_face_mediapipe(rgb: np.ndarray) -> FaceDetectionBox | None:
     if detector is None:
         return None
     try:
-        res = detector.process(rgb)
+        kind, det_obj = detector if isinstance(detector, tuple) else ("solutions", detector)
+        if kind == "tasks":
+            mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(rgb))
+            res = det_obj.detect(mp_img)
+            if not res or not res.face_landmarks:
+                return None
+            lms = res.face_landmarks[0]
+            xs = [float(p.x) for p in lms]
+            ys = [float(p.y) for p in lms]
+            min_x, max_x = max(0.0, min(xs)), min(1.0, max(xs))
+            min_y, max_y = max(0.0, min(ys)), min(1.0, max(ys))
+            return FaceDetectionBox(
+                x=min_x,
+                y=min_y,
+                width=max(0.02, max_x - min_x),
+                height=max(0.02, max_y - min_y),
+                confidence=0.92,
+                backend="MediaPipe 3D CPU",
+            )
+
+        res = det_obj.process(rgb)
         if not res or not res.detections:
             return None
         det = max(res.detections, key=lambda d: d.score[0] if d.score else 0.0)

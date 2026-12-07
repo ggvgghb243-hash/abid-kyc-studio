@@ -307,6 +307,13 @@ class PortraitStudioPage(QWidget):
         fx, fy, fw, fh = reg.face_box
         painter.drawRect(int(fx * pix.width()), int(fy * pix.height()), int(fw * pix.width()), int(fh * pix.height()))
 
+        if len(reg.boundary_polygon) >= 8:
+            from PySide6.QtCore import QPointF
+            from PySide6.QtGui import QPolygonF
+            painter.setPen(QPen(QColor("#a855f7"), max(1, pix.width() // 280)))
+            poly = QPolygonF([QPointF(px * pix.width(), py * pix.height()) for px, py in reg.boundary_polygon])
+            painter.drawPolygon(poly)
+
         painter.setPen(QPen(QColor("#10b981"), max(2, pix.width() // 260)))
         for ex, ey, erx, ery in (reg.left_eye, reg.right_eye, reg.mouth):
             painter.drawEllipse(

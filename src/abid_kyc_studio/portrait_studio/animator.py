@@ -1,4 +1,4 @@
-"""Timeline-based local AI creative portrait animation renderer & quality evaluator."""
+"""Timeline-based 3D perspective mesh & realistic expression portrait animation renderer."""
 from __future__ import annotations
 
 import math
@@ -20,11 +20,11 @@ except ImportError:
 
 @dataclass
 class AnimationKeyframe:
-    """Single timeline keyframe for creative portrait expression and pose."""
+    """Single timeline keyframe for creative portrait expression and 3D head pose."""
 
     time_sec: float
-    head_turn_deg: float = 0.0      # -15 .. +15
-    head_tilt_deg: float = 0.0      # -12 .. +12
+    head_turn_deg: float = 0.0      # -15 .. +15 (3D Yaw)
+    head_tilt_deg: float = 0.0      # -12 .. +12 (3D Roll/Pitch)
     eye_gaze_x: float = 0.0         # -1 .. +1
     eye_gaze_y: float = 0.0         # -1 .. +1
     blink: float = 0.0              # 0 .. 1
@@ -62,33 +62,33 @@ class AnimationQualityReport:
 
 ANIMATION_PRESETS: dict[str, list[AnimationKeyframe]] = {
     "Gentle Idle & Blink": [
-        AnimationKeyframe(0.0, head_turn_deg=0.0, head_tilt_deg=0.0, blink=0.0, smile=0.1),
-        AnimationKeyframe(0.8, head_turn_deg=3.0, head_tilt_deg=1.5, eye_gaze_x=0.25, blink=0.0, smile=0.15),
-        AnimationKeyframe(1.2, head_turn_deg=3.5, head_tilt_deg=1.5, eye_gaze_x=0.2, blink=1.0, smile=0.15),
-        AnimationKeyframe(1.5, head_turn_deg=2.0, head_tilt_deg=0.5, eye_gaze_x=0.0, blink=0.0, smile=0.2),
-        AnimationKeyframe(2.5, head_turn_deg=-3.0, head_tilt_deg=-1.5, eye_gaze_x=-0.25, blink=0.0, smile=0.15),
-        AnimationKeyframe(3.0, head_turn_deg=0.0, head_tilt_deg=0.0, blink=0.0, smile=0.1),
+        AnimationKeyframe(0.0, head_turn_deg=0.0, head_tilt_deg=0.0, blink=0.0, smile=0.10),
+        AnimationKeyframe(0.8, head_turn_deg=4.5, head_tilt_deg=2.0, eye_gaze_x=0.30, blink=0.0, smile=0.18),
+        AnimationKeyframe(1.15, head_turn_deg=5.0, head_tilt_deg=2.0, eye_gaze_x=0.25, blink=1.0, smile=0.18),
+        AnimationKeyframe(1.45, head_turn_deg=3.0, head_tilt_deg=0.8, eye_gaze_x=0.0, blink=0.0, smile=0.22),
+        AnimationKeyframe(2.4, head_turn_deg=-4.5, head_tilt_deg=-2.0, eye_gaze_x=-0.30, blink=0.0, smile=0.15),
+        AnimationKeyframe(3.0, head_turn_deg=0.0, head_tilt_deg=0.0, blink=0.0, smile=0.10),
     ],
     "Warm Smile & Head Nod": [
         AnimationKeyframe(0.0, head_turn_deg=0.0, head_tilt_deg=0.0, smile=0.05),
-        AnimationKeyframe(1.0, head_turn_deg=2.0, head_tilt_deg=3.5, smile=0.65, expression_warmth=0.2),
-        AnimationKeyframe(1.8, head_turn_deg=0.0, head_tilt_deg=-2.0, blink=0.9, smile=0.8, expression_warmth=0.25),
-        AnimationKeyframe(2.2, head_turn_deg=-1.5, head_tilt_deg=1.0, blink=0.0, smile=0.7, expression_warmth=0.2),
-        AnimationKeyframe(3.0, head_turn_deg=0.0, head_tilt_deg=0.0, smile=0.1),
+        AnimationKeyframe(1.0, head_turn_deg=3.5, head_tilt_deg=4.0, smile=0.70, expression_warmth=0.15),
+        AnimationKeyframe(1.8, head_turn_deg=0.0, head_tilt_deg=-2.5, blink=0.95, smile=0.85, expression_warmth=0.20),
+        AnimationKeyframe(2.2, head_turn_deg=-2.5, head_tilt_deg=1.5, blink=0.0, smile=0.75, expression_warmth=0.15),
+        AnimationKeyframe(3.0, head_turn_deg=0.0, head_tilt_deg=0.0, smile=0.10),
     ],
     "Creative Speech Demo": [
         AnimationKeyframe(0.0, head_turn_deg=0.0, mouth_open=0.0, smile=0.15),
-        AnimationKeyframe(0.5, head_turn_deg=2.5, head_tilt_deg=1.5, mouth_open=0.55, smile=0.25),
-        AnimationKeyframe(1.0, head_turn_deg=1.0, head_tilt_deg=-1.0, mouth_open=0.15, smile=0.2),
-        AnimationKeyframe(1.5, head_turn_deg=-2.5, head_tilt_deg=1.5, mouth_open=0.70, blink=0.95, smile=0.25),
-        AnimationKeyframe(2.0, head_turn_deg=-1.0, head_tilt_deg=0.0, mouth_open=0.25, blink=0.0, smile=0.3),
-        AnimationKeyframe(2.5, head_turn_deg=1.5, head_tilt_deg=1.0, mouth_open=0.50, smile=0.25),
+        AnimationKeyframe(0.5, head_turn_deg=3.5, head_tilt_deg=2.0, mouth_open=0.55, smile=0.25),
+        AnimationKeyframe(1.0, head_turn_deg=1.5, head_tilt_deg=-1.5, mouth_open=0.15, smile=0.20),
+        AnimationKeyframe(1.5, head_turn_deg=-3.5, head_tilt_deg=2.0, mouth_open=0.72, blink=0.95, smile=0.25),
+        AnimationKeyframe(2.0, head_turn_deg=-1.5, head_tilt_deg=0.0, mouth_open=0.25, blink=0.0, smile=0.30),
+        AnimationKeyframe(2.5, head_turn_deg=2.0, head_tilt_deg=1.5, mouth_open=0.52, smile=0.25),
         AnimationKeyframe(3.0, head_turn_deg=0.0, head_tilt_deg=0.0, mouth_open=0.0, smile=0.15),
     ],
-    "Natural Head Turn & Tilt": [
+    "Natural 3D Head Turn": [
         AnimationKeyframe(0.0, head_turn_deg=0.0, head_tilt_deg=0.0, eye_gaze_x=0.0),
-        AnimationKeyframe(1.0, head_turn_deg=9.0, head_tilt_deg=4.5, eye_gaze_x=-0.35),
-        AnimationKeyframe(2.0, head_turn_deg=-9.0, head_tilt_deg=-4.5, eye_gaze_x=0.35, blink=0.85),
+        AnimationKeyframe(1.0, head_turn_deg=11.0, head_tilt_deg=5.0, eye_gaze_x=-0.35),
+        AnimationKeyframe(2.0, head_turn_deg=-11.0, head_tilt_deg=-5.0, eye_gaze_x=0.35, blink=0.9),
         AnimationKeyframe(3.0, head_turn_deg=0.0, head_tilt_deg=0.0, eye_gaze_x=0.0),
     ],
 }
@@ -112,7 +112,6 @@ def interpolate_keyframes(
     total_frames = max(2, int(round(dur * max(8, fps))))
     max_kf_t = max(1e-4, sorted_kf[-1].time_sec)
 
-    # Rescale keyframe times proportionally if user adjusted timeline duration
     scaled = [
         AnimationKeyframe(
             time_sec=(k.time_sec / max_kf_t) * dur if len(sorted_kf) > 1 else 0.0,
@@ -129,13 +128,14 @@ def interpolate_keyframes(
     ]
 
     out: list[AnimationKeyframe] = []
+    fields = ("head_turn_deg", "head_tilt_deg", "eye_gaze_x", "eye_gaze_y", "blink", "smile", "mouth_open", "expression_warmth")
     for i in range(total_frames):
         t = (i / (total_frames - 1)) * dur
         if len(scaled) == 1 or t <= scaled[0].time_sec:
-            out.append(AnimationKeyframe(time_sec=t, **{f: getattr(scaled[0], f) for f in ("head_turn_deg", "head_tilt_deg", "eye_gaze_x", "eye_gaze_y", "blink", "smile", "mouth_open", "expression_warmth")}))
+            out.append(AnimationKeyframe(time_sec=t, **{f: getattr(scaled[0], f) for f in fields}))
             continue
         if t >= scaled[-1].time_sec:
-            out.append(AnimationKeyframe(time_sec=t, **{f: getattr(scaled[-1], f) for f in ("head_turn_deg", "head_tilt_deg", "eye_gaze_x", "eye_gaze_y", "blink", "smile", "mouth_open", "expression_warmth")}))
+            out.append(AnimationKeyframe(time_sec=t, **{f: getattr(scaled[-1], f) for f in fields}))
             continue
 
         k0, k1 = scaled[0], scaled[-1]
@@ -149,14 +149,7 @@ def interpolate_keyframes(
         out.append(
             AnimationKeyframe(
                 time_sec=t,
-                head_turn_deg=k0.head_turn_deg + (k1.head_turn_deg - k0.head_turn_deg) * alpha,
-                head_tilt_deg=k0.head_tilt_deg + (k1.head_tilt_deg - k0.head_tilt_deg) * alpha,
-                eye_gaze_x=k0.eye_gaze_x + (k1.eye_gaze_x - k0.eye_gaze_x) * alpha,
-                eye_gaze_y=k0.eye_gaze_y + (k1.eye_gaze_y - k0.eye_gaze_y) * alpha,
-                blink=k0.blink + (k1.blink - k0.blink) * alpha,
-                smile=k0.smile + (k1.smile - k0.smile) * alpha,
-                mouth_open=k0.mouth_open + (k1.mouth_open - k0.mouth_open) * alpha,
-                expression_warmth=k0.expression_warmth + (k1.expression_warmth - k0.expression_warmth) * alpha,
+                **{f: getattr(k0, f) + (getattr(k1, f) - getattr(k0, f)) * alpha for f in fields},
             )
         )
     return out
@@ -178,30 +171,458 @@ def _apply_ai_watermark(pil_img: Image.Image) -> Image.Image:
     return Image.alpha_composite(out, overlay).convert("RGB")
 
 
-def _remap_rgb(rgb: np.ndarray, map_x: np.ndarray, map_y: np.ndarray) -> np.ndarray:
-    if cv2 is not None:
-        return cv2.remap(
-            rgb,
-            map_x.astype(np.float32),
-            map_y.astype(np.float32),
-            interpolation=cv2.INTER_LINEAR,
-            borderMode=cv2.BORDER_REFLECT_101,
+# Well-spaced subset of MediaPipe 478 canonical 3D landmarks (prevents degenerate zero-area triangles)
+_OVAL_INDICES = (10, 338, 284, 389, 454, 361, 397, 378, 152, 148, 149, 172, 234, 127, 54, 67)
+_BROW_INDICES = (70, 105, 107, 336, 334, 300)
+_LEFT_EYE_UPPER = (160, 158)
+_LEFT_EYE_LOWER = (144, 153)
+_LEFT_EYE_CORNERS = (33, 133)
+_RIGHT_EYE_UPPER = (385, 387)
+_RIGHT_EYE_LOWER = (380, 373)
+_RIGHT_EYE_CORNERS = (362, 263)
+_NOSE_INDICES = (6, 197, 1, 98, 327, 2)
+_CHEEK_INDICES = (50, 280, 205, 425)
+_MOUTH_OUTER_UPPER = (40, 0, 270)
+_MOUTH_OUTER_LOWER = (91, 17, 321)
+_MOUTH_CORNERS = (61, 291)
+_MOUTH_INNER_UPPER = (81, 13, 311)
+_MOUTH_INNER_LOWER = (178, 14, 402)
+_MOUTH_INNER_CORNERS = (78, 308)
+_JAW_HINGE_INDICES = (397, 378, 152, 148, 149, 172)
+
+
+def _build_mesh_vertices(
+    regions: PortraitRegions,
+    w: int,
+    h: int,
+    kf: AnimationKeyframe,
+) -> tuple[np.ndarray, np.ndarray, dict[str, list[int]]]:
+    """Build 3D source & deformed target mesh vertices (face + hair dome + neck taper + pinned background)."""
+    fx, fy, fw, fh = regions.face_box
+    fcx = (fx + fw * 0.5) * w
+    fcy = (fy + fh * 0.5) * h
+    face_w_px = max(32.0, fw * w)
+    face_h_px = max(32.0, fh * h)
+
+    src_pts: list[tuple[float, float, float]] = []
+    dst_pts: list[tuple[float, float, float]] = []
+    weights: list[float] = []
+    tags: dict[str, list[int]] = {
+        "left_eye_poly": [],
+        "right_eye_poly": [],
+        "inner_mouth_poly": [],
+    }
+
+    has_3d = len(regions.landmarks_3d) >= 468
+    if has_3d:
+        lms = regions.landmarks_3d
+        # Normalize MediaPipe z (roughly [-0.15..+0.15] scaled by face width) into pixel depth
+        z_scale = face_w_px * 1.15
+        idx_to_mesh: dict[int, int] = {}
+
+        def add_mp_landmark(mp_idx: int, weight: float = 1.0) -> int:
+            if mp_idx in idx_to_mesh:
+                return idx_to_mesh[mp_idx]
+            lx, ly, lz = lms[mp_idx]
+            pt = (
+                float(np.clip(lx * w, 1.0, w - 2.0)),
+                float(np.clip(ly * h, 1.0, h - 2.0)),
+                float(lz * z_scale),
+            )
+            m_idx = len(src_pts)
+            src_pts.append(pt)
+            dst_pts.append(pt)
+            weights.append(weight)
+            idx_to_mesh[mp_idx] = m_idx
+            return m_idx
+
+        for idx in _OVAL_INDICES:
+            add_mp_landmark(idx, 1.0)
+        for idx in _BROW_INDICES:
+            add_mp_landmark(idx, 1.0)
+        for idx in _NOSE_INDICES:
+            add_mp_landmark(idx, 1.0)
+        for idx in _CHEEK_INDICES:
+            add_mp_landmark(idx, 1.0)
+
+        le_ring = (33, 160, 158, 133, 153, 144)
+        re_ring = (362, 385, 387, 263, 373, 380)
+        tags["left_eye_poly"] = [add_mp_landmark(i, 1.0) for i in le_ring]
+        tags["right_eye_poly"] = [add_mp_landmark(i, 1.0) for i in re_ring]
+
+        for idx in _MOUTH_CORNERS + _MOUTH_OUTER_UPPER + _MOUTH_OUTER_LOWER:
+            add_mp_landmark(idx, 1.0)
+        im_ring = (78, 81, 13, 311, 308, 402, 14, 178)
+        tags["inner_mouth_poly"] = [add_mp_landmark(i, 1.0) for i in im_ring]
+
+        # Anatomical deformations in 3D BEFORE 3D head rotation
+        # 1. Blinking (upper lids 82% down, lower lids 18% up)
+        if kf.blink > 1e-3:
+            for u_idx, l_idx in zip(_LEFT_EYE_UPPER + _RIGHT_EYE_UPPER, _LEFT_EYE_LOWER + _RIGHT_EYE_LOWER):
+                mu = idx_to_mesh[u_idx]
+                ml = idx_to_mesh[l_idx]
+                ux, uy, uz = dst_pts[mu]
+                lx, ly, lz = dst_pts[ml]
+                mid_y = uy * 0.22 + ly * 0.78
+                dst_pts[mu] = (ux, uy + (mid_y - uy) * kf.blink * 0.92, uz)
+                dst_pts[ml] = (lx, ly + (mid_y - ly) * kf.blink * 0.30, lz)
+
+        # 2. Duchenne Smile (mouth corners lift + cheek puff + subtle lower lid raise)
+        if abs(kf.smile) > 1e-3:
+            for c_idx, sign in ((61, -1.0), (291, 1.0), (78, -1.0), (308, 1.0)):
+                mc = idx_to_mesh[c_idx]
+                cx, cy, cz = dst_pts[mc]
+                dst_pts[mc] = (
+                    cx + sign * face_w_px * 0.032 * kf.smile,
+                    cy - face_h_px * 0.028 * kf.smile,
+                    cz + face_w_px * 0.015 * kf.smile,
+                )
+            for ch_idx in (50, 280):
+                mch = idx_to_mesh[ch_idx]
+                x, y, z = dst_pts[mch]
+                dst_pts[mch] = (x, y - face_h_px * 0.016 * kf.smile, z - face_w_px * 0.01 * kf.smile)
+            for l_idx in _LEFT_EYE_LOWER + _RIGHT_EYE_LOWER:
+                ml = idx_to_mesh[l_idx]
+                x, y, z = dst_pts[ml]
+                dst_pts[ml] = (x, y - face_h_px * 0.009 * kf.smile, z)
+
+        # 3. Speech / Mouth Open (hinge lower lip & chin/jaw downward)
+        if kf.mouth_open > 1e-3:
+            for u_idx in (81, 13, 311, 40, 0, 270):
+                mu = idx_to_mesh[u_idx]
+                x, y, z = dst_pts[mu]
+                dst_pts[mu] = (x, y - face_h_px * 0.014 * kf.mouth_open, z)
+            for l_idx in (178, 14, 402, 91, 17, 321):
+                ml = idx_to_mesh[l_idx]
+                x, y, z = dst_pts[ml]
+                dst_pts[ml] = (x, y + face_h_px * 0.068 * kf.mouth_open, z + face_w_px * 0.012 * kf.mouth_open)
+            jaw_weights = {152: 0.052, 148: 0.045, 378: 0.045, 149: 0.032, 397: 0.032, 172: 0.018}
+            for j_idx, j_amp in jaw_weights.items():
+                mj = idx_to_mesh[j_idx]
+                x, y, z = dst_pts[mj]
+                dst_pts[mj] = (x, y + face_h_px * j_amp * kf.mouth_open, z)
+
+        top_head_y = lms[10][1] * h
+        chin_y = lms[152][1] * h
+        head_pivot_x = lms[1][0] * w
+        head_pivot_y = (lms[1][1] * 0.6 + lms[6][1] * 0.4) * h
+        head_pivot_z = (lms[234][2] + lms[454][2]) * 0.5 * z_scale + face_w_px * 0.12
+    else:
+        # Clean synthetic 3D dome fallback when landmarks < 468
+        head_pivot_x, head_pivot_y = fcx, fcy
+        head_pivot_z = face_w_px * 0.35
+        top_head_y = fy * h
+        chin_y = (fy + fh) * h
+        grid_pts = [
+            (fcx, fcy - face_h_px * 0.48, face_w_px * 0.05),
+            (fcx - face_w_px * 0.42, fcy - face_h_px * 0.32, face_w_px * 0.22),
+            (fcx + face_w_px * 0.42, fcy - face_h_px * 0.32, face_w_px * 0.22),
+            (fcx - face_w_px * 0.46, fcy, face_w_px * 0.28),
+            (fcx + face_w_px * 0.46, fcy, face_w_px * 0.28),
+            (fcx - face_w_px * 0.35, fcy + face_h_px * 0.36, face_w_px * 0.24),
+            (fcx + face_w_px * 0.35, fcy + face_h_px * 0.36, face_w_px * 0.24),
+            (fcx, chin_y, face_w_px * 0.08),
+            (fcx, fcy + face_h_px * 0.04, -face_w_px * 0.10),  # Nose tip forward
+            (regions.left_eye[0] * w, regions.left_eye[1] * h, 0.0),
+            (regions.right_eye[0] * w, regions.right_eye[1] * h, 0.0),
+            (regions.mouth[0] * w, regions.mouth[1] * h, -face_w_px * 0.04),
+        ]
+        for pt in grid_pts:
+            clamped = (float(np.clip(pt[0], 1.0, w - 2.0)), float(np.clip(pt[1], 1.0, h - 2.0)), float(pt[2]))
+            src_pts.append(clamped)
+            dst_pts.append(clamped)
+            weights.append(1.0)
+
+    # 4. Hair/Crown 3D Dome vertices (so hair moves solidly with the head)
+    hair_top = max(2.0, top_head_y - face_h_px * 0.32)
+    hair_mid_y = max(2.0, top_head_y - face_h_px * 0.12)
+    hair_ring = [
+        (fcx, hair_top, face_w_px * 0.14, 0.95),
+        (fcx - face_w_px * 0.36, hair_top + face_h_px * 0.06, face_w_px * 0.22, 0.92),
+        (fcx + face_w_px * 0.36, hair_top + face_h_px * 0.06, face_w_px * 0.22, 0.92),
+        (fcx - face_w_px * 0.56, hair_mid_y, face_w_px * 0.32, 0.85),
+        (fcx + face_w_px * 0.56, hair_mid_y, face_w_px * 0.32, 0.85),
+        (fcx - face_w_px * 0.58, fcy, face_w_px * 0.35, 0.72),
+        (fcx + face_w_px * 0.58, fcy, face_w_px * 0.35, 0.72),
+    ]
+    for hx, hy, hz, hw in hair_ring:
+        if 2.0 <= hx <= w - 3.0 and 2.0 <= hy <= h - 3.0:
+            pt = (float(hx), float(hy), float(hz))
+            src_pts.append(pt)
+            dst_pts.append(pt)
+            weights.append(hw)
+
+    # 5. Neck-to-Collar Taper vertices (smoothly anchors head motion onto suit/shoulders)
+    neck_y = min(h - 4.0, chin_y + face_h_px * 0.22)
+    collar_y = min(h - 3.0, chin_y + face_h_px * 0.45)
+    neck_ring = [
+        (fcx - face_w_px * 0.28, neck_y, face_w_px * 0.22, 0.45),
+        (fcx, neck_y, face_w_px * 0.18, 0.45),
+        (fcx + face_w_px * 0.28, neck_y, face_w_px * 0.22, 0.45),
+        (fcx - face_w_px * 0.48, collar_y, face_w_px * 0.30, 0.08),
+        (fcx, collar_y, face_w_px * 0.28, 0.08),
+        (fcx + face_w_px * 0.48, collar_y, face_w_px * 0.30, 0.08),
+    ]
+    for nx, ny, nz, nw in neck_ring:
+        if 2.0 <= nx <= w - 3.0 and 2.0 <= ny <= h - 3.0:
+            pt = (float(nx), float(ny), float(nz))
+            src_pts.append(pt)
+            dst_pts.append(pt)
+            weights.append(nw)
+
+    # 6. Static Anchor Halo around outer head/shoulders + Frame Edges (keeps background 100% locked)
+    halo_rx = face_w_px * 0.92
+    halo_top = max(2.0, hair_top - face_h_px * 0.22)
+    halo_bot = min(h - 2.0, collar_y + face_h_px * 0.28)
+    halo_pts = [
+        (fcx - halo_rx, halo_top),
+        (fcx, halo_top),
+        (fcx + halo_rx, halo_top),
+        (fcx - halo_rx, fcy),
+        (fcx + halo_rx, fcy),
+        (fcx - halo_rx * 1.1, halo_bot),
+        (fcx, halo_bot),
+        (fcx + halo_rx * 1.1, halo_bot),
+    ]
+    for ax, ay in halo_pts:
+        if 4.0 < ax < w - 5.0 and 4.0 < ay < h - 5.0:
+            pt = (float(ax), float(ay), head_pivot_z)
+            src_pts.append(pt)
+            dst_pts.append(pt)
+            weights.append(0.0)
+
+    border_pts = [
+        (0.0, 0.0), (w * 0.5, 0.0), (w - 1.0, 0.0),
+        (w - 1.0, h * 0.5), (w - 1.0, h - 1.0),
+        (w * 0.5, h - 1.0), (0.0, h - 1.0), (0.0, h * 0.5),
+    ]
+    for bx, by in border_pts:
+        pt = (float(bx), float(by), head_pivot_z)
+        src_pts.append(pt)
+        dst_pts.append(pt)
+        weights.append(0.0)
+
+    # 7. True 3D Head Rotation + Perspective Projection
+    yaw_rad = math.radians(kf.head_turn_deg)
+    roll_rad = math.radians(kf.head_tilt_deg)
+    pitch_rad = math.radians(-kf.head_tilt_deg * 0.28)
+    focal = 1.65 * max(w, h)
+
+    src_arr = np.asarray(src_pts, dtype=np.float32)
+    dst_arr = np.asarray(dst_pts, dtype=np.float32)
+
+    for i, wt in enumerate(weights):
+        if wt <= 1e-4:
+            continue
+        x0, y0, z0 = dst_arr[i]
+        vx = x0 - head_pivot_x
+        vy = y0 - head_pivot_y
+        vz = z0 - head_pivot_z
+
+        y_w = yaw_rad * wt
+        p_w = pitch_rad * wt
+        r_w = roll_rad * wt
+
+        # Rotate Yaw (Y-axis)
+        cy, sy = math.cos(y_w), math.sin(y_w)
+        x1 = vx * cy + vz * sy
+        z1 = -vx * sy + vz * cy
+        y1 = vy
+
+        # Rotate Pitch (X-axis)
+        cp, sp = math.cos(p_w), math.sin(p_w)
+        y2 = y1 * cp - z1 * sp
+        z2 = y1 * sp + z1 * cp
+        x2 = x1
+
+        # Rotate Roll (Z-axis)
+        cr, sr = math.cos(r_w), math.sin(r_w)
+        x3 = x2 * cr - y2 * sr
+        y3 = x2 * sr + y2 * cr
+        z3 = z2
+
+        # Perspective projection
+        denom = max(focal * 0.35, focal + z3)
+        scale = focal / denom
+        px = np.clip(head_pivot_x + x3 * scale, 0.0, w - 1.0)
+        py = np.clip(head_pivot_y + y3 * scale, 0.0, h - 1.0)
+        dst_arr[i] = (float(px), float(py), float(head_pivot_z + z3))
+
+    return src_arr, dst_arr, tags
+
+
+def _triangulate_and_build_maps(
+    src_pts: np.ndarray,
+    dst_pts: np.ndarray,
+    w: int,
+    h: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Build seamless inverse-mapped (map_x, map_y) and 3D directional shading map via Delaunay triangles."""
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    map_x = xx.copy()
+    map_y = yy.copy()
+    shade_map = np.zeros((h, w), dtype=np.float32)
+
+    if cv2 is None:
+        return map_x, map_y, shade_map
+
+    subdiv = cv2.Subdiv2D((0, 0, w, h))
+    # Map rounded coordinates to point index (keep deterministic insertion)
+    pt_lookup: dict[tuple[int, int], int] = {}
+    for idx, (px, py, _pz) in enumerate(src_pts):
+        cx = float(np.clip(px, 0.0, w - 1.001))
+        cy = float(np.clip(py, 0.0, h - 1.001))
+        key = (int(round(cx * 10)), int(round(cy * 10)))
+        if key not in pt_lookup:
+            pt_lookup[key] = idx
+            subdiv.insert((cx, cy))
+
+    tri_list = subdiv.getTriangleList()
+    for t in tri_list:
+        pts_tri = [(t[0], t[1]), (t[2], t[3]), (t[4], t[5])]
+        indices: list[int] = []
+        valid = True
+        for tx, ty in pts_tri:
+            key = (int(round(tx * 10)), int(round(ty * 10)))
+            if key not in pt_lookup:
+                valid = False
+                break
+            indices.append(pt_lookup[key])
+        if not valid or len(set(indices)) < 3:
+            continue
+
+        i0, i1, i2 = indices
+        s_tri = src_pts[[i0, i1, i2], :2]
+        d_tri = dst_pts[[i0, i1, i2], :2]
+
+        # Skip completely static triangles (keeps background 100% pixel-identical)
+        if np.max(np.abs(s_tri - d_tri)) < 0.05:
+            continue
+
+        # 3D normal delta shading
+        s3 = src_pts[[i0, i1, i2]]
+        d3 = dst_pts[[i0, i1, i2]]
+        n_src = np.cross(s3[1] - s3[0], s3[2] - s3[0])
+        n_dst = np.cross(d3[1] - d3[0], d3[2] - d3[0])
+        n_src_norm = float(np.linalg.norm(n_src)) + 1e-6
+        n_dst_norm = float(np.linalg.norm(n_dst)) + 1e-6
+        light_dir = np.array([-0.35, -0.30, -0.88], dtype=np.float32)
+        dl = float(np.dot(n_dst / n_dst_norm, light_dir) - np.dot(n_src / n_src_norm, light_dir))
+        tri_shade = float(np.clip(dl * 14.0, -10.0, 10.0))
+
+        # Bounding box in destination frame
+        min_x = max(0, int(math.floor(np.min(d_tri[:, 0]))))
+        max_x = min(w - 1, int(math.ceil(np.max(d_tri[:, 0]))))
+        min_y = max(0, int(math.floor(np.min(d_tri[:, 1]))))
+        max_y = min(h - 1, int(math.ceil(np.max(d_tri[:, 1]))))
+        if max_x <= min_x or max_y <= min_y:
+            continue
+
+        dx0, dy0 = d_tri[0]
+        dx1, dy1 = d_tri[1]
+        dx2, dy2 = d_tri[2]
+        denom = (dy1 - dy2) * (dx0 - dx2) + (dx2 - dx1) * (dy0 - dy2)
+        if abs(denom) < 1e-3:
+            continue
+
+        gx = xx[min_y : max_y + 1, min_x : max_x + 1]
+        gy = yy[min_y : max_y + 1, min_x : max_x + 1]
+
+        w0 = ((dy1 - dy2) * (gx - dx2) + (dx2 - dx1) * (gy - dy2)) / denom
+        w1 = ((dy2 - dy0) * (gx - dx2) + (dx0 - dx2) * (gy - dy2)) / denom
+        w2 = 1.0 - w0 - w1
+
+        inside = (w0 >= -1e-3) & (w1 >= -1e-3) & (w2 >= -1e-3)
+        if not np.any(inside):
+            continue
+
+        map_x[min_y : max_y + 1, min_x : max_x + 1][inside] = (
+            w0[inside] * s_tri[0, 0] + w1[inside] * s_tri[1, 0] + w2[inside] * s_tri[2, 0]
         )
+        map_y[min_y : max_y + 1, min_x : max_x + 1][inside] = (
+            w0[inside] * s_tri[0, 1] + w1[inside] * s_tri[1, 1] + w2[inside] * s_tri[2, 1]
+        )
+        if abs(tri_shade) > 0.1:
+            shade_map[min_y : max_y + 1, min_x : max_x + 1][inside] = tri_shade
 
-    # Vectorized NumPy bilinear interpolation fallback when OpenCV is absent
-    h, w = rgb.shape[:2]
-    x = np.clip(map_x, 0.0, w - 1.001)
-    y = np.clip(map_y, 0.0, h - 1.001)
-    x0 = np.floor(x).astype(np.int32)
-    y0 = np.floor(y).astype(np.int32)
-    x1 = np.minimum(x0 + 1, w - 1)
-    y1 = np.minimum(y0 + 1, h - 1)
-    wx = (x - x0)[..., None]
-    wy = (y - y0)[..., None]
+    if cv2 is not None and np.any(shade_map != 0):
+        shade_map = cv2.GaussianBlur(shade_map, (0, 0), sigmaX=7.0)
 
-    top = rgb[y0, x0] * (1.0 - wx) + rgb[y0, x1] * wx
-    bot = rgb[y1, x0] * (1.0 - wx) + rgb[y1, x1] * wx
-    return np.clip(top * (1.0 - wy) + bot * wy, 0, 255).astype(np.uint8)
+    return map_x, map_y, shade_map
+
+
+def _apply_realistic_eye_and_mouth_details(
+    warped: np.ndarray,
+    dst_pts: np.ndarray,
+    tags: dict[str, list[int]],
+    kf: AnimationKeyframe,
+    regions: PortraitRegions,
+) -> np.ndarray:
+    """Apply localized iris gaze inside eye socket, closed-lid lash crease, and inner mouth cavity shading."""
+    if cv2 is None:
+        return warped
+
+    out = warped.copy()
+    h, w = out.shape[:2]
+
+    # 1. Eye gaze iris tracking + closed-lid lash shadow
+    for poly_key in ("left_eye_poly", "right_eye_poly"):
+        idxs = tags.get(poly_key, [])
+        if len(idxs) < 6:
+            continue
+        poly = dst_pts[idxs, :2]
+        eye_mask = np.zeros((h, w), dtype=np.float32)
+        cv2.fillConvexPoly(eye_mask, np.round(poly).astype(np.int32), 1.0)
+        erx = max(5.0, float(np.max(poly[:, 0]) - np.min(poly[:, 0])) * 0.5)
+        ery = max(3.0, float(np.max(poly[:, 1]) - np.min(poly[:, 1])) * 0.5)
+
+        if (abs(kf.eye_gaze_x) > 1e-3 or abs(kf.eye_gaze_y) > 1e-3) and kf.blink < 0.75:
+            soft_eye = cv2.GaussianBlur(eye_mask, (0, 0), sigmaX=max(1.5, ery * 0.45))
+            yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+            gx = xx - kf.eye_gaze_x * erx * 0.24 * soft_eye
+            gy = yy - kf.eye_gaze_y * ery * 0.20 * soft_eye
+            gaze_img = cv2.remap(out, gx, gy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+            blend = soft_eye[..., None]
+            out = np.clip(out * (1.0 - blend) + gaze_img * blend, 0, 255).astype(np.uint8)
+
+        if kf.blink > 0.30:
+            # Draw subtle natural upper-eyelash crease line when eyelids close
+            p_left = poly[0]
+            p_right = poly[3]
+            p_top = (poly[1] + poly[2]) * 0.5
+            p_bot = (poly[4] + poly[5]) * 0.5
+            p_mid = p_top * 0.3 + p_bot * 0.7
+            crease_layer = out.copy()
+            pts_curve = np.round(np.array([p_left, p_mid, p_right])).astype(np.int32)
+            cv2.polylines(crease_layer, [pts_curve], False, (34, 24, 22), thickness=max(1, int(round(ery * 0.35))), lineType=cv2.LINE_AA)
+            alpha = min(0.65, (kf.blink - 0.30) * 0.90)
+            out = cv2.addWeighted(crease_layer, alpha, out, 1.0 - alpha, 0)
+
+    # 2. Inner oral cavity depth + subtle upper teeth band when mouth opens
+    im_idxs = tags.get("inner_mouth_poly", [])
+    if kf.mouth_open > 0.15 and len(im_idxs) >= 6:
+        mpoly = dst_pts[im_idxs, :2]
+        mouth_mask = np.zeros((h, w), dtype=np.float32)
+        cv2.fillConvexPoly(mouth_mask, np.round(mpoly).astype(np.int32), 1.0)
+        soft_m = cv2.GaussianBlur(mouth_mask, (0, 0), sigmaX=1.8)
+        cavity_alpha = np.clip((kf.mouth_open - 0.15) * 0.88, 0.0, 0.78) * soft_m
+
+        cavity_layer = np.zeros_like(out, dtype=np.float32)
+        cavity_layer[..., 0] = 36.0
+        cavity_layer[..., 1] = 20.0
+        cavity_layer[..., 2] = 22.0
+
+        # Subtle upper teeth hint along top 30% of inner mouth polygon
+        min_my, max_my = float(np.min(mpoly[:, 1])), float(np.max(mpoly[:, 1]))
+        teeth_y = min_my + (max_my - min_my) * 0.32
+        yy_grid = np.broadcast_to(np.arange(h, dtype=np.float32)[:, None], (h, w))
+        teeth_band = (yy_grid >= min_my) & (yy_grid <= teeth_y)
+        cavity_layer[teeth_band] = [212.0, 206.0, 200.0]
+
+        a3 = cavity_alpha[..., None]
+        out = np.clip(out.astype(np.float32) * (1.0 - a3) + cavity_layer * a3, 0, 255).astype(np.uint8)
+
+    return out
 
 
 def render_portrait_frame(
@@ -211,7 +632,7 @@ def render_portrait_frame(
     max_side: int = 720,
     add_watermark: bool = True,
 ) -> Image.Image:
-    """Render a single smooth animated portrait frame preserving outer boundaries & background."""
+    """Render a realistic 3D-mesh-projected animated portrait frame preserving background stability."""
     img = base_image.convert("RGB")
     if max(img.size) > max_side:
         scale = max_side / float(max(img.size))
@@ -221,80 +642,41 @@ def render_portrait_frame(
     h, w = rgb.shape[:2]
     kf = frame_params.clamped()
 
-    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    if cv2 is not None:
+        src_pts, dst_pts, tags = _build_mesh_vertices(regions, w, h, kf)
+        map_x, map_y, shade_map = _triangulate_and_build_maps(src_pts, dst_pts, w, h)
+        warped = cv2.remap(rgb, map_x, map_y, interpolation=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT_101)
+        if np.any(shade_map != 0):
+            warped = np.clip(warped.astype(np.float32) + shade_map[..., None], 0, 255).astype(np.uint8)
+        warped = _apply_realistic_eye_and_mouth_details(warped, dst_pts, tags, kf, regions)
+    else:
+        # Lightweight NumPy fallback if OpenCV is unavailable
+        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+        fx, fy, fw, fh = regions.face_box
+        fcx, fcy = (fx + fw * 0.5) * w, (fy + fh * 0.5) * h
+        frx, fry = max(16.0, fw * 0.65 * w), max(16.0, fh * 0.72 * h)
+        dist2 = ((xx - fcx) / frx) ** 2 + ((yy - fcy) / fry) ** 2
+        mask = np.where(dist2 >= 1.35, 0.0, np.exp(-2.0 * np.maximum(0.0, dist2))).astype(np.float32)
+        dx = -(kf.head_turn_deg / 15.0) * (fw * w * 0.08) * mask
+        dy = (kf.head_tilt_deg / 12.0) * ((xx - fcx) / frx) * (fh * h * 0.08) * mask
+        mx = np.clip(xx + dx, 0.0, w - 1.001)
+        my = np.clip(yy + dy, 0.0, h - 1.001)
+        x0, y0 = np.floor(mx).astype(np.int32), np.floor(my).astype(np.int32)
+        x1, y1 = np.minimum(x0 + 1, w - 1), np.minimum(y0 + 1, h - 1)
+        wx, wy = (mx - x0)[..., None], (my - y0)[..., None]
+        top = rgb[y0, x0] * (1.0 - wx) + rgb[y0, x1] * wx
+        bot = rgb[y1, x0] * (1.0 - wx) + rgb[y1, x1] * wx
+        warped = np.clip(top * (1.0 - wy) + bot * wy, 0, 255).astype(np.uint8)
 
-    fx, fy, fw, fh = regions.face_box
-    fcx = (fx + fw * 0.5) * w
-    fcy = (fy + fh * 0.5) * h
-    frx = max(16.0, fw * 0.56 * w)
-    fry = max(16.0, fh * 0.60 * h)
-
-    # Smooth radial face envelope that reaches 0 cleanly at the boundary to preserve background
-    dist2 = ((xx - fcx) / frx) ** 2 + ((yy - fcy) / fry) ** 2
-    face_mask = np.exp(-2.2 * np.maximum(0.0, dist2))
-    face_mask = np.where(dist2 >= 1.35, 0.0, face_mask).astype(np.float32)
-
-    dx = np.zeros_like(xx)
-    dy = np.zeros_like(yy)
-
-    # 1. Head Turn (yaw) & Head Tilt (roll) localized within face envelope
-    if abs(kf.head_turn_deg) > 1e-3:
-        shift_x = (kf.head_turn_deg / 15.0) * (fw * w * 0.085)
-        dx -= shift_x * face_mask
-        # Subtle vertical foreshortening near cheeks
-        dy += (kf.head_turn_deg / 15.0) * ((xx - fcx) / frx) * (fh * h * 0.015) * face_mask
-
-    if abs(kf.head_tilt_deg) > 1e-3:
-        theta = math.radians(kf.head_tilt_deg) * face_mask
-        rx = xx - fcx
-        ry = yy - (fcy + fry * 0.25)
-        rot_x = rx * np.cos(theta) + ry * np.sin(theta)
-        rot_y = -rx * np.sin(theta) + ry * np.cos(theta)
-        dx += (rot_x - rx) * 0.85
-        dy += (rot_y - ry) * 0.85
-
-    # 2. Eye Direction & Blinking inside left/right eye regions
-    for eye in (regions.left_eye, regions.right_eye):
-        ecx, ecy, erx, ery = eye[0] * w, eye[1] * h, max(6.0, eye[2] * w), max(4.0, eye[3] * h)
-        ed2 = ((xx - ecx) / (erx * 1.25)) ** 2 + ((yy - ecy) / (ery * 1.35)) ** 2
-        eye_mask = np.exp(-2.5 * ed2).astype(np.float32)
-
-        if abs(kf.eye_gaze_x) > 1e-3 or abs(kf.eye_gaze_y) > 1e-3:
-            gaze_mask = np.exp(-3.8 * (((xx - ecx) / (erx * 0.75)) ** 2 + ((yy - ecy) / (ery * 0.9)) ** 2))
-            dx -= kf.eye_gaze_x * erx * 0.22 * gaze_mask
-            dy -= kf.eye_gaze_y * ery * 0.22 * gaze_mask
-
-        if kf.blink > 1e-3:
-            # Pull upper and lower eyelid toward eye center line
-            dy -= kf.blink * (yy - ecy) * 0.65 * eye_mask
-
-    # 3. Smile & Mouth Speech Movement inside mouth region
-    mcx, mcy, mrx, mry = (
-        regions.mouth[0] * w,
-        regions.mouth[1] * h,
-        max(10.0, regions.mouth[2] * w),
-        max(6.0, regions.mouth[3] * h),
-    )
-    md2 = ((xx - mcx) / (mrx * 1.35)) ** 2 + ((yy - mcy) / (mry * 1.6)) ** 2
-    mouth_mask = np.exp(-2.2 * md2).astype(np.float32)
-
-    if abs(kf.smile) > 1e-3:
-        corner_factor = np.minimum(1.2, np.abs(xx - mcx) / mrx)
-        dy += kf.smile * (mry * 0.48) * (corner_factor ** 1.3) * mouth_mask
-        dx -= kf.smile * np.sign(xx - mcx) * (mrx * 0.08) * corner_factor * mouth_mask
-
-    if kf.mouth_open > 1e-3:
-        # Inverse-map mouth opening: pull pixels from lip center outward vertically
-        lower_bias = np.where(yy >= mcy, 1.0, 0.35)
-        dy -= kf.mouth_open * np.sign(yy - mcy) * (mry * 0.55) * lower_bias * mouth_mask
-
-    warped = _remap_rgb(rgb, xx + dx, yy + dy)
-
-    # Subtle creative warmth adjustment inside face region only
     if abs(kf.expression_warmth) > 1e-3:
+        fx, fy, fw, fh = regions.face_box
+        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+        fcx, fcy = (fx + fw * 0.5) * w, (fy + fh * 0.5) * h
+        frx, fry = max(16.0, fw * 0.60 * w), max(16.0, fh * 0.65 * h)
+        wmask = np.exp(-2.0 * (((xx - fcx) / frx) ** 2 + ((yy - fcy) / fry) ** 2)).astype(np.float32)
         arr_f = warped.astype(np.float32)
-        arr_f[..., 0] += kf.expression_warmth * 16.0 * face_mask
-        arr_f[..., 2] -= kf.expression_warmth * 8.0 * face_mask
+        arr_f[..., 0] += kf.expression_warmth * 14.0 * wmask
+        arr_f[..., 2] -= kf.expression_warmth * 7.0 * wmask
         warped = np.clip(arr_f, 0, 255).astype(np.uint8)
 
     out_img = Image.fromarray(warped, mode="RGB")
@@ -321,14 +703,13 @@ def evaluate_animation_quality(
     arrays = [np.asarray(f.convert("RGB"), dtype=np.float32) for f in frames]
     h, w = arrays[0].shape[:2]
 
-    # Outer background mask (outside 1.35x face boundary radius & above watermark strip)
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
     fx, fy, fw, fh = regions.face_box
     fcx, fcy = (fx + fw * 0.5) * w, (fy + fh * 0.5) * h
-    frx, fry = max(16.0, fw * 0.56 * w), max(16.0, fh * 0.60 * h)
+    frx, fry = max(16.0, fw * 0.85 * w), max(16.0, fh * 0.85 * h)
     dist2 = ((xx - fcx) / frx) ** 2 + ((yy - fcy) / fry) ** 2
     bg_mask = (dist2 > 1.45) & (yy < h - 36)
-    ring_mask = (dist2 >= 1.15) & (dist2 <= 1.45) & (yy < h - 36)
+    ring_mask = (dist2 >= 1.05) & (dist2 <= 1.45) & (yy < h - 36)
 
     deltas: list[float] = []
     bg_diffs: list[float] = []
@@ -360,7 +741,7 @@ def evaluate_animation_quality(
     if bg_score < 85.0:
         warnings.append("Minor background distortion detected near outer frame.")
     if not warnings:
-        warnings.append("Smooth temporal interpolation with stable background and preserved face boundary.")
+        warnings.append("Smooth 3D mesh interpolation with stable background and preserved face/hair boundary.")
 
     return AnimationQualityReport(
         overall_score=overall,
@@ -426,7 +807,6 @@ def export_animation(
                 writer.write(bgr)
         finally:
             writer.release()
-        # Write companion metadata sidecar JSON identifying AI-generated content
         sidecar = dest.with_suffix(".ai_metadata.json")
         sidecar.write_text(
             '{\n  "software": "ABID AI Portrait Studio",\n  "ai_generated": true,\n'

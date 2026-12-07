@@ -14,8 +14,9 @@ datas = [
 ]
 models_src = ROOT / "assets" / "models"
 if models_src.exists():
-    for mfile in models_src.glob("*.onnx"):
-        datas.append((str(mfile), "assets/models"))
+    for pattern in ("*.onnx", "*.task"):
+        for mfile in models_src.glob(pattern):
+            datas.append((str(mfile), "assets/models"))
 binaries = []
 hiddenimports = [
     "abid_kyc_studio",

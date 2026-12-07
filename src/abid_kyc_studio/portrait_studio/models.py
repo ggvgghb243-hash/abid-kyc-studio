@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from abid_kyc_studio.core.constants import get_bundle_dir, get_models_dir
+
 try:
     import cv2  # type: ignore
 except ImportError:
@@ -10,8 +12,10 @@ except ImportError:
 
 try:
     import mediapipe as mp  # type: ignore
-except ImportError:
+    from mediapipe.tasks.python import vision as mp_vision  # type: ignore
+except Exception:
     mp = None
+    mp_vision = None
 
 try:
     import onnxruntime as ort  # type: ignore
@@ -44,26 +48,30 @@ def get_available_ort_providers(prefer_gpu: bool = False) -> list[str]:
 
 
 def evaluate_portrait_backends() -> list[PortraitBackendEvaluation]:
-    """Evaluate lightweight open-source models and backends for local portrait animation."""
-    has_facemesh = bool(mp is not None and hasattr(mp, "solutions") and hasattr(mp.solutions, "face_mesh"))
-    has_facedet = bool(mp is not None and hasattr(mp, "solutions") and hasattr(mp.solutions, "face_detection"))
+    """Evaluate lightweight open-source models and backends for local 3D portrait animation."""
+    has_task = (
+        (get_models_dir() / "face_landmarker.task").exists()
+        or (get_bundle_dir() / "assets" / "models" / "face_landmarker.task").exists()
+    )
+    has_landmarker = bool(mp_vision is not None and hasattr(mp_vision, "FaceLandmarker") and has_task)
+    has_legacy_mesh = bool(mp is not None and hasattr(mp, "solutions") and hasattr(mp.solutions, "face_mesh"))
     ort_providers = ort.get_available_providers() if ort is not None else []
     has_gpu_ep = any(p in ort_providers for p in ("DmlExecutionProvider", "CUDAExecutionProvider"))
 
     return [
         PortraitBackendEvaluation(
-            name="MediaPipe FaceMesh / FaceDetection",
-            engine="CPU (TFLite)",
-            available=has_facemesh or has_facedet,
-            role="468-landmark face boundary, eyes, mouth, and head pose estimation",
-            notes="Active" if has_facemesh else ("FaceDetection active" if has_facedet else "MediaPipe not installed"),
+            name="MediaPipe 3D FaceLandmarker (478 Landmarks)",
+            engine="CPU (XNNPACK TFLite)",
+            available=has_landmarker or has_legacy_mesh,
+            role="478-point 3D facial mesh, iris tracking, eyelid/lip contours, and 3D pose matrix",
+            notes="Active (478-landmark 3D)" if has_landmarker else ("Legacy FaceMesh active" if has_legacy_mesh else "FaceLandmarker model/package missing"),
         ),
         PortraitBackendEvaluation(
-            name="OpenCV + NumPy Mesh Warp Renderer",
+            name="OpenCV Delaunay 3D Perspective Mesh Warp",
             engine="CPU (Vectorized)",
             available=True,
-            role="Smooth piecewise face-boundary-preserving expression & head-motion synthesis",
-            notes="OpenCV accelerated" if cv2 is not None else "NumPy/PIL fallback active",
+            role="3D-projected piecewise-affine head/hair/neck mesh + 3D directional micro-shading",
+            notes="OpenCV Delaunay 3D active" if cv2 is not None else "NumPy/PIL fallback active",
         ),
         PortraitBackendEvaluation(
             name="ONNX Runtime Execution Engine",
