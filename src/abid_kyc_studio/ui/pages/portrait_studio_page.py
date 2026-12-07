@@ -38,8 +38,31 @@ from abid_kyc_studio.portrait_studio.animator import (
     render_portrait_frame,
     render_timeline,
 )
+from abid_kyc_studio.portrait_studio.liveportrait_engine import (
+    LIVEPORTRAIT_TOTAL_MB,
+    download_liveportrait_pack,
+    is_liveportrait_installed,
+)
 from abid_kyc_studio.portrait_studio.models import evaluate_portrait_backends, get_available_ort_providers
 from abid_kyc_studio.ui.pages.image_studio_page import pil_to_qpixmap
+
+
+class _LivePortraitDownloadWorker(QThread):
+    progress = Signal(int, str)
+    finished_download = Signal(bool, str)
+
+    def __init__(self) -> None:
+        super().__init__()
+        import threading
+
+        self.cancel_event = threading.Event()
+
+    def run(self) -> None:
+        ok, msg = download_liveportrait_pack(
+            progress_cb=lambda pct, text: self.progress.emit(pct, text),
+            cancel_event=self.cancel_event,
+        )
+        self.finished_download.emit(ok, msg)
 
 
 class _InteractivePortraitPreview(QLabel):
@@ -89,6 +112,8 @@ class _PortraitRenderWorker(QThread):
         duration: float,
         fps: int,
         max_side: int,
+        prefer_neural: bool = True,
+        prefer_gpu: bool = False,
     ) -> None:
         super().__init__()
         self.base_image = base_image
@@ -97,6 +122,8 @@ class _PortraitRenderWorker(QThread):
         self.duration = duration
         self.fps = fps
         self.max_side = max_side
+        self.prefer_neural = prefer_neural
+        self.prefer_gpu = prefer_gpu
 
     def run(self) -> None:
         frames = render_timeline(
@@ -107,6 +134,9 @@ class _PortraitRenderWorker(QThread):
             fps=self.fps,
             max_side=self.max_side,
             progress_cb=lambda cur, tot: self.progress.emit(cur, tot),
+            prefer_neural=self.prefer_neural,
+            prefer_gpu=self.prefer_gpu,
+            organic_life=True,
         )
         quality = evaluate_animation_quality(frames, self.analysis.regions)
         self.finished_render.emit(frames, quality)
@@ -125,6 +155,7 @@ class PortraitStudioPage(QWidget):
         self._rendered_frames: list[Image.Image] = []
         self._play_index = 0
         self._render_worker: _PortraitRenderWorker | None = None
+        self._lp_download_worker: _LivePortraitDownloadWorker | None = None
         self._sliders: dict[str, tuple[QSlider, QLabel, float, str]] = {}
         self._suppress_slider_sync = False
 
@@ -156,7 +187,7 @@ class PortraitStudioPage(QWidget):
         btn_upload.setObjectName("PrimaryButton")
         btn_upload.clicked.connect(self._browse_portrait)
 
-        self.btn_render = QPushButton("Animate & Preview")
+        self.btn_render = QPushButton("Generate Video Preview")
         self.btn_render.setObjectName("SuccessButton")
         self.btn_render.setEnabled(False)
         self.btn_render.clicked.connect(self._render_preview)
@@ -165,7 +196,7 @@ class PortraitStudioPage(QWidget):
         self.btn_play_pause.setEnabled(False)
         self.btn_play_pause.clicked.connect(self._toggle_playback)
 
-        self.btn_export = QPushButton("Export")
+        self.btn_export = QPushButton("Export MP4 / GIF")
         self.btn_export.setEnabled(False)
         self.btn_export.clicked.connect(self._export_animation)
 
@@ -317,7 +348,7 @@ class PortraitStudioPage(QWidget):
         self.spn_duration.setValue(3.0)
         self.spn_fps = QSpinBox()
         self.spn_fps.setRange(10, 30)
-        self.spn_fps.setValue(20)
+        self.spn_fps.setValue(15)
         self.cmb_quality = QComboBox()
         self.cmb_quality.addItems(["480p (Fast)", "720p (Balanced)", "1080p (High)"])
         self.cmb_quality.setCurrentIndex(1)
@@ -327,6 +358,21 @@ class PortraitStudioPage(QWidget):
         time_row.addWidget(self.spn_fps)
         time_row.addWidget(self.cmb_quality, 1)
         cl.addLayout(time_row)
+
+        self.chk_neural = QCheckBox("Use Neural LivePortrait Video Engine (Photorealistic 3D)")
+        self.chk_neural.setChecked(True)
+        cl.addWidget(self.chk_neural)
+
+        lp_row = QHBoxLayout()
+        self.lbl_lp_status = QLabel()
+        self.lbl_lp_status.setObjectName("MutedLabel")
+        self.lbl_lp_status.setWordWrap(True)
+        self.btn_install_lp = QPushButton(f"Download Neural Pack (~{LIVEPORTRAIT_TOTAL_MB:.0f} MB)")
+        self.btn_install_lp.clicked.connect(self._toggle_lp_download)
+        lp_row.addWidget(self.lbl_lp_status, 1)
+        lp_row.addWidget(self.btn_install_lp)
+        cl.addLayout(lp_row)
+        self._refresh_lp_engine_status()
 
         self.chk_gpu = QCheckBox("Use optional GPU acceleration if available (CPU default)")
         self.chk_gpu.stateChanged.connect(self._on_gpu_toggled)
@@ -368,6 +414,51 @@ class PortraitStudioPage(QWidget):
         evals = evaluate_portrait_backends()
         parts = [f"{e.name}: {e.notes}" for e in evals]
         return "Local Backends — " + " | ".join(parts)
+
+    def _refresh_lp_engine_status(self) -> None:
+        installed = is_liveportrait_installed()
+        if installed:
+            self.lbl_lp_status.setText("Neural Engine: Active (LivePortrait ONNX Ready)")
+            self.btn_install_lp.setText("Installed")
+            self.btn_install_lp.setEnabled(False)
+            self.chk_neural.setEnabled(True)
+        else:
+            self.lbl_lp_status.setText("Neural Engine: Not downloaded yet (using Segmentation 3D Mesh)")
+            self.btn_install_lp.setText(f"Download Neural Pack (~{LIVEPORTRAIT_TOTAL_MB:.0f} MB)")
+            self.btn_install_lp.setEnabled(True)
+
+    def _toggle_lp_download(self) -> None:
+        if self._lp_download_worker and self._lp_download_worker.isRunning():
+            self._lp_download_worker.cancel_event.set()
+            self.btn_install_lp.setText("Cancelling...")
+            return
+        reply = QMessageBox.question(
+            self,
+            "Download Neural LivePortrait Pack",
+            f"Download MIT-licensed FasterLivePortrait ONNX models (~{LIVEPORTRAIT_TOTAL_MB:.0f} MB total) "
+            "from HuggingFace for photorealistic 3D video synthesis?",
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        self.progress.setValue(0)
+        self.btn_install_lp.setText("Cancel Download")
+        self._lp_download_worker = _LivePortraitDownloadWorker()
+        self._lp_download_worker.progress.connect(self._on_lp_download_progress)
+        self._lp_download_worker.finished_download.connect(self._on_lp_download_done)
+        self._lp_download_worker.start()
+
+    def _on_lp_download_progress(self, pct: int, msg: str) -> None:
+        self.progress.setValue(pct)
+        self.lbl_lp_status.setText(msg)
+
+    def _on_lp_download_done(self, ok: bool, msg: str) -> None:
+        self._refresh_lp_engine_status()
+        self.lbl_analysis.setText(self._backend_summary_text())
+        if ok:
+            self.progress.setValue(100)
+            QMessageBox.information(self, "Neural Engine Ready", msg)
+        else:
+            QMessageBox.warning(self, "Download Interrupted", msg)
 
     def _on_gpu_toggled(self) -> None:
         providers = get_available_ort_providers(prefer_gpu=self.chk_gpu.isChecked())
@@ -530,7 +621,15 @@ class PortraitStudioPage(QWidget):
     def _render_live_single_frame(self) -> None:
         if self._base_image is not None and self._analysis is not None:
             preview_kf = self._collect_slider_keyframe()
-            fr = render_portrait_frame(self._base_image, self._analysis.regions, preview_kf, max_side=560)
+            # Keep live drag/slider scrubbing instantaneous; full neural LivePortrait runs asynchronously on Generate
+            fr = render_portrait_frame(
+                self._base_image,
+                self._analysis.regions,
+                preview_kf,
+                max_side=560,
+                prefer_neural=False,
+                prefer_gpu=self.chk_gpu.isChecked(),
+            )
             self._display_pixmap(pil_to_qpixmap(fr))
 
     def _on_slider_moved(self, key: str) -> None:
@@ -586,6 +685,8 @@ class PortraitStudioPage(QWidget):
             self.spn_duration.value(),
             self.spn_fps.value(),
             self._selected_max_side(),
+            prefer_neural=self.chk_neural.isChecked(),
+            prefer_gpu=self.chk_gpu.isChecked(),
         )
         self._render_worker.progress.connect(self._on_render_progress)
         self._render_worker.finished_render.connect(self._on_render_done)
@@ -640,9 +741,9 @@ class PortraitStudioPage(QWidget):
         default_dir.mkdir(parents=True, exist_ok=True)
         dest_str, selected_filter = QFileDialog.getSaveFileName(
             self,
-            "Export Creative AI Portrait Animation",
-            str(default_dir / "portrait_animation.gif"),
-            "Animated GIF (*.gif);;MP4 Video (*.mp4);;PNG Sequence Folder (*)",
+            "Export Creative AI Portrait Video",
+            str(default_dir / "portrait_video.mp4"),
+            "MP4 Video (*.mp4);;Animated GIF (*.gif);;PNG Sequence Folder (*)",
         )
         if not dest_str:
             return
@@ -672,5 +773,8 @@ class PortraitStudioPage(QWidget):
 
     def shutdown(self) -> None:
         self._play_timer.stop()
+        if self._lp_download_worker and self._lp_download_worker.isRunning():
+            self._lp_download_worker.cancel_event.set()
+            self._lp_download_worker.wait(3000)
         if self._render_worker and self._render_worker.isRunning():
             self._render_worker.wait(5000)

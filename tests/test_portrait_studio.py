@@ -21,6 +21,7 @@ from abid_kyc_studio.portrait_studio.models import (
     evaluate_portrait_backends,
     get_available_ort_providers,
 )
+from abid_kyc_studio.portrait_studio.segmentation import extract_portrait_segmentation
 from abid_kyc_studio.ui.pages.portrait_studio_page import PortraitStudioPage
 
 
@@ -65,8 +66,14 @@ def test_timeline_render_quality_and_consent_export(synthetic_portrait: Path, tm
         duration_sec=1.0,
         fps=8,
         max_side=480,
+        prefer_neural=False,
     )
     assert len(frames) == 8
+
+    # Verify foreground segmentation cleanly locks background plate
+    seg = extract_portrait_segmentation(np.asarray(base_img, dtype=np.uint8), analysis.regions)
+    assert seg.person_alpha.shape == (640, 640)
+    assert seg.background_plate.shape == (640, 640, 3)
 
     # Verify visible AI watermark modifies bottom-left strip compared to raw unwatermarked corner
     bottom_strip = np.asarray(frames[0])[-30:, :220]
@@ -74,7 +81,7 @@ def test_timeline_render_quality_and_consent_export(synthetic_portrait: Path, tm
 
     q = evaluate_animation_quality(frames, analysis.regions)
     assert 0 <= q.overall_score <= 100
-    assert q.background_consistency_score >= 85.0
+    assert q.background_consistency_score >= 92.0
 
     # Must refuse export without user consent confirmation
     with pytest.raises(PermissionError):
@@ -84,6 +91,11 @@ def test_timeline_render_quality_and_consent_export(synthetic_portrait: Path, tm
     assert gif_out.exists()
     with Image.open(gif_out) as saved_gif:
         assert b"ABID AI Portrait Studio" in saved_gif.info.get("comment", b"")
+
+    mp4_out = export_animation(frames, tmp_path / "creative.mp4", fps=8, export_format="MP4", consent_confirmed=True)
+    assert mp4_out.exists()
+    assert mp4_out.stat().st_size > 0
+    assert mp4_out.with_suffix(".ai_metadata.json").exists()
 
     seq_dir = export_animation(frames, tmp_path / "png_seq", fps=8, export_format="PNG_SEQUENCE", consent_confirmed=True)
     first_png = seq_dir / "frame_0000.png"
@@ -98,6 +110,7 @@ def test_portrait_studio_page_ui(synthetic_portrait: Path) -> None:
     page = PortraitStudioPage()
     page.load_portrait_file(synthetic_portrait)
     assert page.btn_render.isEnabled()
+    assert page.chk_neural.isChecked()
     assert page.kf_list.count() >= 3
     page._apply_quick_pose({"head_turn_deg": 8.0, "smile": 0.6})
     page._build_loop_from_current_sliders()

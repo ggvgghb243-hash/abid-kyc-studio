@@ -14,7 +14,7 @@ datas = [
 ]
 models_src = ROOT / "assets" / "models"
 if models_src.exists():
-    for pattern in ("*.onnx", "*.task"):
+    for pattern in ("*.onnx", "*.task", "*.tflite"):
         for mfile in models_src.glob(pattern):
             datas.append((str(mfile), "assets/models"))
 binaries = []

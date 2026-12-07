@@ -99,6 +99,18 @@ LIGHTWEIGHT_MODEL_CATALOG: tuple[ModelSpec, ...] = (
         description="Official 478-landmark 3D face mesh, pose matrix, and iris tracking model.",
     ),
     ModelSpec(
+        key="mediapipe_selfie_multiclass",
+        name="MediaPipe Selfie Multiclass Segmenter",
+        version="1.0",
+        engine="MediaPipe XNNPACK CPU",
+        license_name="Apache-2.0",
+        estimated_size_mb=15.61,
+        bundled=True,
+        filename="selfie_multiclass_256x256.tflite",
+        download_url="https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite",
+        description="Separates background, hair, face skin, body skin, clothes, and accessories for rock-solid background locking.",
+    ),
+    ModelSpec(
         key="yunet_face_onnx",
         name="YuNet Lightweight Face Detector (ONNX)",
         version="2023.03",

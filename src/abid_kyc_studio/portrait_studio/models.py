@@ -53,6 +53,12 @@ def evaluate_portrait_backends() -> list[PortraitBackendEvaluation]:
         (get_models_dir() / "face_landmarker.task").exists()
         or (get_bundle_dir() / "assets" / "models" / "face_landmarker.task").exists()
     )
+    has_seg = (
+        (get_models_dir() / "selfie_multiclass_256x256.tflite").exists()
+        or (get_bundle_dir() / "assets" / "models" / "selfie_multiclass_256x256.tflite").exists()
+    )
+    lp_dir = get_models_dir() / "liveportrait"
+    has_lp = (lp_dir / "warping_spade.onnx").exists() and (lp_dir / "motion_extractor.onnx").exists()
     has_landmarker = bool(mp_vision is not None and hasattr(mp_vision, "FaceLandmarker") and has_task)
     has_legacy_mesh = bool(mp is not None and hasattr(mp, "solutions") and hasattr(mp.solutions, "face_mesh"))
     ort_providers = ort.get_available_providers() if ort is not None else []
@@ -60,24 +66,28 @@ def evaluate_portrait_backends() -> list[PortraitBackendEvaluation]:
 
     return [
         PortraitBackendEvaluation(
-            name="MediaPipe 3D FaceLandmarker (478 Landmarks)",
-            engine="CPU (XNNPACK TFLite)",
-            available=has_landmarker or has_legacy_mesh,
-            role="478-point 3D facial mesh, iris tracking, eyelid/lip contours, and 3D pose matrix",
-            notes="Active (478-landmark 3D)" if has_landmarker else ("Legacy FaceMesh active" if has_legacy_mesh else "FaceLandmarker model/package missing"),
+            name="Neural LivePortrait Video Engine (ONNX)",
+            engine="CPU Default / Optional GPU",
+            available=bool(ort is not None and has_lp),
+            role="Full 3D neural head rotation, natural eye blinks, lip/teeth speech & facial synthesis",
+            notes="Active (Neural Video Synthesis Ready)" if (ort is not None and has_lp) else "Optional (~514 MB one-click install for neural realism)",
         ),
         PortraitBackendEvaluation(
-            name="OpenCV Delaunay 3D Perspective Mesh Warp",
-            engine="CPU (Vectorized)",
-            available=True,
-            role="3D-projected piecewise-affine head/hair/neck mesh + 3D directional micro-shading",
-            notes="OpenCV Delaunay 3D active" if cv2 is not None else "NumPy/PIL fallback active",
+            name="MediaPipe 3D FaceLandmarker + Multiclass Segmenter",
+            engine="CPU (XNNPACK TFLite)",
+            available=has_landmarker or has_legacy_mesh,
+            role="478-point 3D facial mesh + hair/face/clothes background lock matte",
+            notes=(
+                f"Active (478 3D + {'Multiclass Seg' if has_seg else 'Geom Seg'})"
+                if has_landmarker
+                else ("Legacy FaceMesh active" if has_legacy_mesh else "FaceLandmarker model/package missing")
+            ),
         ),
         PortraitBackendEvaluation(
             name="ONNX Runtime Execution Engine",
             engine="CPU Default / Optional GPU",
             available=ort is not None,
-            role="Optional lightweight neural portrait/landmark inference",
+            role="Local CPU / optional DirectML or CUDA acceleration",
             notes=(
                 f"Providers: {', '.join(ort_providers)} (Optional GPU={'Available' if has_gpu_ep else 'Not Present'})"
                 if ort is not None

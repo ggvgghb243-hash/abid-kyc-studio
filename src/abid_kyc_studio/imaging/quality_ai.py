@@ -198,6 +198,18 @@ def get_loaded_model_count() -> int:
 
 def unload_cached_models() -> int:
     """Release lazily loaded AI models from memory (helpful on 4 GB RAM PCs)."""
+    try:
+        from abid_kyc_studio.portrait_studio.liveportrait_engine import get_liveportrait_engine
+
+        get_liveportrait_engine().clear_cache()
+    except Exception:
+        pass
+    try:
+        from abid_kyc_studio.portrait_studio.animator import _SEG_CACHE
+
+        _SEG_CACHE.clear()
+    except Exception:
+        pass
     return _MODEL_CACHE.unload_all()
 
 
