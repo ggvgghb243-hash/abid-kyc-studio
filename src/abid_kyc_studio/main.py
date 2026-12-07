@@ -13,7 +13,11 @@ from abid_kyc_studio.core.config import ConfigManager
 from abid_kyc_studio.core.constants import APP_NAME, APP_VERSION, is_frozen
 from abid_kyc_studio.core.logger import get_log_manager
 from abid_kyc_studio.core.system_info import inspect_system
-from abid_kyc_studio.imaging.quality_ai import analyze_image_quality, get_ai_engine_status
+from abid_kyc_studio.imaging.quality_ai import (
+    analyze_image_quality,
+    get_ai_engine_status,
+    get_ai_import_errors,
+)
 from abid_kyc_studio.imaging.studio import ImageEditParams, ImageStudioSession
 from abid_kyc_studio.ui.bootstrap_wizard import BootstrapWizardDialog
 from abid_kyc_studio.ui.main_window import MainWindow
@@ -26,7 +30,8 @@ def _verify_bundle() -> int:
     ai_status = get_ai_engine_status()
     missing_ai = [k for k, ok in ai_status.items() if not ok]
     if is_frozen() and missing_ai:
-        print(f"Bundle verification failed: missing AI/CV modules {missing_ai}", file=sys.stderr)
+        errs = get_ai_import_errors()
+        print(f"Bundle verification failed: missing AI/CV modules {missing_ai}; details={errs}", file=sys.stderr)
         return 2
 
     if not sys_info.vc_runtime.installed:

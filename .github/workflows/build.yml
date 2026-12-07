@@ -34,6 +34,19 @@ jobs:
       - name: Generate application icon assets
         run: python assets/generate_icon.py
 
+      - name: Bundle MIT-licensed lightweight YuNet ONNX model (~227 KB)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "assets/models" | Out-Null
+          $yunetUrl = "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx"
+          $yunetOut = "assets/models/face_detection_yunet_2023mar.onnx"
+          try {
+            Invoke-WebRequest -Uri $yunetUrl -OutFile $yunetOut -TimeoutSec 30
+            Get-Item $yunetOut | Select-Object Name, Length
+          } catch {
+            Write-Warning "Optional bundled YuNet fetch failed; app will fall back to bundled MediaPipe/OpenCV CPU models."
+          }
+
       - name: Run automated tests
         env:
           QT_QPA_PLATFORM: offscreen
@@ -45,11 +58,16 @@ jobs:
       - name: Verify portable executable self-check
         env:
           QT_QPA_PLATFORM: offscreen
+        shell: pwsh
         run: |
-          if (!(Test-Path "dist/ABID-KYC-STUDIO-Portable/ABID-KYC-STUDIO.exe")) {
+          $exe = "dist/ABID-KYC-STUDIO-Portable/ABID-KYC-STUDIO.exe"
+          if (!(Test-Path $exe)) {
             throw "Portable EXE missing!"
           }
-          & "dist/ABID-KYC-STUDIO-Portable/ABID-KYC-STUDIO.exe" --self-check
+          $p = Start-Process -FilePath (Resolve-Path $exe) -ArgumentList "--self-check" -Wait -PassThru -NoNewWindow
+          if ($p.ExitCode -ne 0) {
+            throw "Portable self-check exited with code $($p.ExitCode)"
+          }
 
       - name: Ensure Inno Setup is installed
         run: |
@@ -99,9 +117,13 @@ jobs:
           $env:QT_QPA_PLATFORM = "offscreen"
 
           try {
-            & $installedExe --verify-bundle
-            if ($LASTEXITCODE -ne 0) {
-              throw "Installed bundle verification failed with exit code $LASTEXITCODE"
+            $outLog = Join-Path $env:TEMP "verify_out.log"
+            $errLog = Join-Path $env:TEMP "verify_err.log"
+            $p = Start-Process -FilePath $installedExe -ArgumentList "--verify-bundle" -Wait -PassThru -RedirectStandardOutput $outLog -RedirectStandardError $errLog
+            if (Test-Path $outLog) { Get-Content $outLog }
+            if (Test-Path $errLog) { Get-Content $errLog }
+            if ($p.ExitCode -ne 0) {
+              throw "Installed bundle verification failed with exit code $($p.ExitCode)"
             }
           } finally {
             $env:PATH = $origPath

@@ -12,6 +12,10 @@ datas = [
     (str(ROOT / "assets" / "logo.png"), "assets"),
     (str(ROOT / "README.md"), "."),
 ]
+models_src = ROOT / "assets" / "models"
+if models_src.exists():
+    for mfile in models_src.glob("*.onnx"):
+        datas.append((str(mfile), "assets/models"))
 binaries = []
 hiddenimports = [
     "abid_kyc_studio",
@@ -71,7 +75,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["tkinter", "PyQt5", "PyQt6", "matplotlib", "IPython", "notebook"],
+    excludes=["tkinter", "PyQt5", "PyQt6", "IPython", "notebook"],
     noarchive=False,
 )
 pyz = PYZ(a.pure)

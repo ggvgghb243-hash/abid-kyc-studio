@@ -1,6 +1,7 @@
-"""Windows compatibility, CPU architecture, storage, and runtime inspection."""
+"""Windows compatibility, CPU architecture, RAM, storage, and runtime inspection."""
 from __future__ import annotations
 
+import ctypes
 import os
 import platform
 import shutil
@@ -27,6 +28,17 @@ class VCRuntimeStatus:
 
 
 @dataclass(frozen=True)
+class MemoryStatus:
+    """Host physical RAM and low-end PC readiness classification."""
+
+    total_ram_mb: int
+    available_ram_mb: int
+    meets_minimum_4gb: bool
+    meets_recommended_8gb: bool
+    tier_label: str
+
+
+@dataclass(frozen=True)
 class SystemCheckResult:
     """Snapshot of host Windows environment."""
 
@@ -37,12 +49,94 @@ class SystemCheckResult:
     is_windows_10_or_11: bool
     architecture: str
     is_64bit: bool
+    cpu_count: int
     python_version: str
     is_bundled_runtime: bool
     free_disk_mb: int
     total_disk_mb: int
     has_enough_disk_space: bool
     vc_runtime: VCRuntimeStatus
+    memory: MemoryStatus
+
+
+class _MEMORYSTATUSEX(ctypes.Structure):
+    _fields_ = [
+        ("dwLength", ctypes.c_ulong),
+        ("dwMemoryLoad", ctypes.c_ulong),
+        ("ullTotalPhys", ctypes.c_ulonglong),
+        ("ullAvailPhys", ctypes.c_ulonglong),
+        ("ullTotalPageFile", ctypes.c_ulonglong),
+        ("ullAvailPageFile", ctypes.c_ulonglong),
+        ("ullTotalVirtual", ctypes.c_ulonglong),
+        ("ullAvailVirtual", ctypes.c_ulonglong),
+        ("sullAvailExtendedVirtual", ctypes.c_ulonglong),
+    ]
+
+
+class _PROCESS_MEMORY_COUNTERS(ctypes.Structure):
+    _fields_ = [
+        ("cb", ctypes.c_ulong),
+        ("PageFaultCount", ctypes.c_ulong),
+        ("PeakWorkingSetSize", ctypes.c_size_t),
+        ("WorkingSetSize", ctypes.c_size_t),
+        ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+        ("PagefileUsage", ctypes.c_size_t),
+        ("PeakPagefileUsage", ctypes.c_size_t),
+    ]
+
+
+def get_system_memory_status() -> MemoryStatus:
+    """Query host RAM using Win32 GlobalMemoryStatusEx without external dependencies."""
+    total_mb = 0
+    avail_mb = 0
+    if platform.system() == "Windows":
+        try:
+            mem = _MEMORYSTATUSEX()
+            mem.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(mem)):  # type: ignore[attr-defined]
+                total_mb = int(mem.ullTotalPhys // (1024 * 1024))
+                avail_mb = int(mem.ullAvailPhys // (1024 * 1024))
+        except Exception:
+            pass
+
+    if total_mb <= 0:
+        total_mb = 8192
+        avail_mb = 4096
+
+    meets_min = total_mb >= 3800  # ~4 GB physical RAM accounting for hardware reservation
+    meets_rec = total_mb >= 7800  # ~8 GB physical RAM
+    if meets_rec:
+        tier = "Optimal (8 GB+ RAM)"
+    elif meets_min:
+        tier = "Low-End Optimized (4 GB+ RAM)"
+    else:
+        tier = "Below 4 GB Minimum"
+
+    return MemoryStatus(
+        total_ram_mb=total_mb,
+        available_ram_mb=avail_mb,
+        meets_minimum_4gb=meets_min,
+        meets_recommended_8gb=meets_rec,
+        tier_label=tier,
+    )
+
+
+def get_process_memory_mb() -> float:
+    """Return current process WorkingSetSize in MB."""
+    if platform.system() != "Windows":
+        return 0.0
+    try:
+        counters = _PROCESS_MEMORY_COUNTERS()
+        counters.cb = ctypes.sizeof(_PROCESS_MEMORY_COUNTERS)
+        h_proc = ctypes.windll.kernel32.GetCurrentProcess()  # type: ignore[attr-defined]
+        if ctypes.windll.psapi.GetProcessMemoryInfo(h_proc, ctypes.byref(counters), counters.cb):  # type: ignore[attr-defined]
+            return counters.WorkingSetSize / (1024.0 * 1024.0)
+    except Exception:
+        pass
+    return 0.0
 
 
 def _parse_windows_build(version_str: str) -> int:
@@ -125,7 +219,7 @@ def detect_vc_redist_x64() -> VCRuntimeStatus:
 
 
 def inspect_system(target_path: Path | None = None) -> SystemCheckResult:
-    """Collect Windows compatibility, architecture, storage, and runtime metrics."""
+    """Collect Windows compatibility, architecture, RAM, and storage metrics."""
     path = target_path or get_app_data_dir()
     usage = shutil.disk_usage(path)
     free_mb = int(usage.free // (1024 * 1024))
@@ -148,10 +242,12 @@ def inspect_system(target_path: Path | None = None) -> SystemCheckResult:
         is_windows_10_or_11=is_win_supported,
         architecture=machine or "UNKNOWN",
         is_64bit=is_64,
+        cpu_count=os.cpu_count() or 2,
         python_version=platform.python_version(),
         is_bundled_runtime=is_frozen(),
         free_disk_mb=free_mb,
         total_disk_mb=total_mb,
         has_enough_disk_space=free_mb >= MIN_DISK_SPACE_MB,
         vc_runtime=detect_vc_redist_x64(),
+        memory=get_system_memory_status(),
     )

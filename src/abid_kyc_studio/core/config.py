@@ -25,6 +25,9 @@ class AppConfig:
     redact_sensitive_paths_in_reports: bool = True
     last_adb_endpoint: str = ""
     bootstrap_completed: bool = False
+    force_offline_mode: bool = False
+    low_ram_mode: bool = True
+    max_inference_threads: int = 2
 
 
 class ConfigManager:

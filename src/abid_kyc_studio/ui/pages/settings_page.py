@@ -101,6 +101,16 @@ class SettingsPage(QWidget):
         self.chk_redact = QCheckBox("Scrub username/sensitive paths in exported diagnostic reports")
         form.addRow("", self.chk_redact)
 
+        self.chk_force_offline = QCheckBox("Force Offline Mode (block all optional downloads & external checks)")
+        form.addRow("", self.chk_force_offline)
+
+        self.chk_low_ram = QCheckBox("Low-RAM Optimization Mode (4 GB PC friendly; downscale AI input <=960px)")
+        form.addRow("", self.chk_low_ram)
+
+        self.spn_threads = QSpinBox()
+        self.spn_threads.setRange(1, 4)
+        form.addRow("Max CPU AI Inference Threads:", self.spn_threads)
+
         root.addWidget(card)
 
         btns = QHBoxLayout()
@@ -127,6 +137,9 @@ class SettingsPage(QWidget):
         self.spn_blur.setValue(c.blur_threshold)
         self.chk_startup_deps.setChecked(c.auto_check_dependencies_on_startup)
         self.chk_redact.setChecked(c.redact_sensitive_paths_in_reports)
+        self.chk_force_offline.setChecked(c.force_offline_mode)
+        self.chk_low_ram.setChecked(c.low_ram_mode)
+        self.spn_threads.setValue(c.max_inference_threads)
 
     def _save(self) -> None:
         c = self.config_mgr.config
@@ -140,6 +153,9 @@ class SettingsPage(QWidget):
         c.blur_threshold = self.spn_blur.value()
         c.auto_check_dependencies_on_startup = self.chk_startup_deps.isChecked()
         c.redact_sensitive_paths_in_reports = self.chk_redact.isChecked()
+        c.force_offline_mode = self.chk_force_offline.isChecked()
+        c.low_ram_mode = self.chk_low_ram.isChecked()
+        c.max_inference_threads = self.spn_threads.value()
         path = self.config_mgr.save()
         QMessageBox.information(self, "Settings Saved", f"Configuration saved to:\n{path}")
 

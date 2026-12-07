@@ -210,6 +210,34 @@ QScrollBar::handle:vertical {
     border-radius: 5px;
     min-height: 24px;
 }
+
+QTabWidget::pane {
+    border: 1px solid #1e293b;
+    border-radius: 8px;
+    background-color: #0f172a;
+    padding: 8px;
+}
+
+QTabBar::tab {
+    background-color: #111827;
+    color: #94a3b8;
+    border: 1px solid #1e293b;
+    padding: 8px 16px;
+    margin-right: 4px;
+    border-top-left-radius: 7px;
+    border-top-right-radius: 7px;
+}
+
+QTabBar::tab:selected {
+    background-color: #0c4a6e;
+    color: #38bdf8;
+    font-weight: 600;
+}
+
+QCheckBox {
+    color: #e2e8f0;
+    spacing: 8px;
+}
 """
 
 
