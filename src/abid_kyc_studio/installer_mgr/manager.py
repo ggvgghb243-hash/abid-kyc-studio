@@ -8,6 +8,7 @@ import shutil
 import ssl
 import subprocess
 import sys
+import threading
 import urllib.error
 import urllib.request
 import zipfile
@@ -187,8 +188,9 @@ class DependencyInstaller:
         self,
         package_name: str,
         progress_cb: Callable[[int, str], None] | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> tuple[bool, str]:
-        """Install or repair a Python package in non-frozen environments using pip."""
+        """Install or repair a Python package in non-frozen environments using pip with live logs."""
         if is_frozen():
             return False, (
                 f"Runtime is bundled inside the frozen executable; '{package_name}' cannot be pip-installed into "
@@ -197,25 +199,49 @@ class DependencyInstaller:
 
         self.dep_log.info("Running pip install for %s", package_name)
         if progress_cb:
-            progress_cb(20, f"Resolving {package_name} via HTTPS PyPI...")
+            progress_cb(10, f"Starting pip for {package_name}...")
 
         try:
-            proc = subprocess.run(
-                [sys.executable, "-m", "pip", "install", "--upgrade", package_name],
-                capture_output=True,
-                timeout=300.0,
+            proc = subprocess.Popen(
+                [sys.executable, "-m", "pip", "install", "--upgrade", "--progress-bar", "off", package_name],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
                 shell=False,
                 creationflags=CREATE_NO_WINDOW,
             )
-            out = proc.stdout.decode("utf-8", errors="replace")
-            err = proc.stderr.decode("utf-8", errors="replace")
-            if proc.returncode == 0:
+            lines: list[str] = []
+            pct = 15
+            assert proc.stdout is not None
+            for raw_line in proc.stdout:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                lines.append(line)
+                self.dep_log.info("[pip:%s] %s", package_name, line)
+                low = line.lower()
+                if "collecting" in low:
+                    pct = max(pct, 25)
+                elif "downloading" in low:
+                    pct = max(pct, 50)
+                elif "installing collected" in low:
+                    pct = max(pct, 80)
+                if progress_cb:
+                    progress_cb(pct, line[:90])
+                if cancel_event and cancel_event.is_set():
+                    proc.terminate()
+                    return False, "Cancelled by user"
+
+            rc = proc.wait(timeout=30.0)
+            if rc == 0:
                 self.dep_log.info("Successfully installed %s", package_name)
                 if progress_cb:
                     progress_cb(100, f"{package_name} installed.")
-                return True, out.strip() or f"{package_name} installed successfully."
-            self.dep_log.error("pip install failed for %s: %s", package_name, err)
-            return False, err.strip() or out.strip() or f"pip exited with code {proc.returncode}"
+                return True, "\n".join(lines[-5:]) or f"{package_name} installed successfully."
+            self.dep_log.error("pip install failed for %s (exit %d)", package_name, rc)
+            return False, "\n".join(lines[-8:]) or f"pip exited with code {rc}"
         except (OSError, subprocess.SubprocessError) as exc:
             self.dep_log.error("Exception running pip for %s: %s", package_name, exc)
             return False, str(exc)
@@ -223,6 +249,7 @@ class DependencyInstaller:
     def download_and_install_adb(
         self,
         progress_cb: Callable[[int, str, str], None] | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> tuple[bool, str]:
         """Download official Android Platform-Tools over HTTPS, verify zip/SHA-256, and extract."""
         if not ADB_PLATFORM_TOOLS_URL.startswith("https://"):
@@ -249,6 +276,11 @@ class DependencyInstaller:
                 zip_path.parent.mkdir(parents=True, exist_ok=True)
                 with zip_path.open("wb") as fh:
                     while True:
+                        if cancel_event and cancel_event.is_set():
+                            fh.close()
+                            zip_path.unlink(missing_ok=True)
+                            self.inst_log.info("ADB download cancelled by user.")
+                            return False, "Cancelled by user"
                         chunk = resp.read(65536)
                         if not chunk:
                             break
@@ -256,15 +288,21 @@ class DependencyInstaller:
                         hasher.update(chunk)
                         downloaded += len(chunk)
                         if progress_cb:
-                            pct = int(min(85, (downloaded * 85) / total_bytes)) if total_bytes > 0 else 40
+                            pct = int(min(90, (downloaded * 90) / total_bytes)) if total_bytes > 0 else 0
                             dl_mb = downloaded / (1024 * 1024)
-                            progress_cb(pct, size_label, f"Downloaded {dl_mb:.1f} MB over HTTPS...")
+                            tot_mb = total_bytes / (1024 * 1024)
+                            msg = (
+                                f"Downloading {dl_mb:.1f} / {tot_mb:.1f} MB over HTTPS..."
+                                if total_bytes > 0
+                                else f"Downloading {dl_mb:.1f} MB over HTTPS..."
+                            )
+                            progress_cb(pct, size_label, msg)
 
             sha256_hex = hasher.hexdigest()
             self.inst_log.info("Downloaded platform-tools zip SHA-256: %s", sha256_hex)
 
             if progress_cb:
-                progress_cb(90, size_label, "Verifying archive integrity...")
+                progress_cb(94, size_label, "Verifying zip integrity & SHA-256...")
 
             with zipfile.ZipFile(zip_path, "r") as zf:
                 bad_entry = zf.testzip()
@@ -291,6 +329,7 @@ class DependencyInstaller:
                 progress_cb(100, size_label, f"ADB installed (SHA-256: {sha256_hex[:12]}...)")
             return True, f"Installed official Platform-Tools ADB (SHA-256: {sha256_hex})."
         except (urllib.error.URLError, OSError, zipfile.BadZipFile, ValueError) as exc:
+            zip_path.unlink(missing_ok=True)
             self.inst_log.error("ADB download/install failed: %s", exc)
             return False, str(exc)
 
@@ -372,12 +411,82 @@ class DependencyInstaller:
             self.inst_log.error("VC++ Redistributable install failed: %s", exc)
             return False, str(exc)
 
+    def pre_scan_plan(self) -> list[BootstrapStepState]:
+        """Inspect host environment and dependencies before starting installation."""
+        sys_info = inspect_system()
+        statuses = {
+            s.spec.key: s
+            for s in inspect_all_components(
+                self.config_manager.config.custom_adb_path,
+                self.config_manager.config.custom_ldplayer_path,
+            )
+        }
+        core_ready = all(statuses[k].installed for k in ("pyside6", "numpy", "pillow"))
+        cv_ready = statuses["opencv"].installed and statuses["mediapipe"].installed and statuses["onnxruntime"].installed
+        adb_st = statuses["adb"]
+
+        plan: list[BootstrapStepState] = []
+        for num, title, comp in BOOTSTRAP_STEPS:
+            version = "-"
+            size_text = "Local"
+            detail = "Waiting to inspect"
+            if num == 1:
+                version = f"Build {sys_info.windows_build}"
+                detail = f"{sys_info.os_name} {sys_info.os_release} detected"
+            elif num == 2:
+                version = sys_info.architecture
+                detail = "64-bit compatible" if sys_info.is_64bit else "Incompatible architecture"
+            elif num == 3:
+                version = f"{sys_info.free_disk_mb:,} MB"
+                detail = "Sufficient disk space" if sys_info.has_enough_disk_space else "Below 500 MB minimum"
+            elif num == 4:
+                version = f"{sys_info.python_version} / VC++ {sys_info.vc_runtime.version}"
+                detail = "Runtime ready (will skip download)" if sys_info.vc_runtime.installed else "VC++ x64 download needed"
+                size_text = "0 MB" if sys_info.vc_runtime.installed else "~24 MB"
+            elif num == 5:
+                version = "Bundled" if is_frozen() else ("Installed" if core_ready else "Needs Install")
+                detail = "Already installed (will skip)" if core_ready else "Will install missing core packages"
+                size_text = "0 MB" if core_ready else "~45 MB"
+            elif num == 6:
+                version = "Bundled" if is_frozen() else ("Installed" if cv_ready else "Needs Check")
+                detail = "Already installed (will skip)" if cv_ready else "Will verify/install CV & AI modules"
+                size_text = "0 MB" if cv_ready else "~120 MB"
+            elif num == 7:
+                version = adb_st.version if adb_st.installed else "Optional"
+                detail = f"Already installed ({adb_st.location})" if adb_st.installed else "Optional HTTPS download (~7 MB)"
+                size_text = "0 MB" if adb_st.installed else "~7 MB"
+            elif num == 8:
+                version = "Ready"
+                detail = "Verify AppData, Documents, Models, and Tools folders"
+            elif num == 9:
+                version = "Pending"
+                detail = "Run final module import & integrity checks"
+            elif num == 10:
+                version = "1.0.0"
+                detail = "Save setup state & finalize registration"
+
+            plan.append(
+                BootstrapStepState(
+                    step_number=num,
+                    title=title,
+                    component_name=comp,
+                    version=version,
+                    download_size_text=size_text,
+                    progress_percent=0,
+                    status="Pending",
+                    detail=detail,
+                )
+            )
+        return plan
+
     def run_bootstrap_pipeline(
         self,
         emit_step: Callable[[BootstrapStepState], None],
         confirm_optional_adb: Callable[[], bool],
         allow_pip_install: bool = True,
         confirm_vc_redist: Callable[[], bool] | None = None,
+        include_optional_adb: bool = True,
+        cancel_optional_event: threading.Event | None = None,
     ) -> bool:
         """Execute all 10 transparent bootstrap verification & installation steps."""
         self.inst_log.info("Starting 10-step ABID KYC STUDIO bootstrap sequence.")
@@ -530,21 +639,45 @@ class DependencyInstaller:
         if adb_status.installed:
             report(
                 7,
-                "Completed",
-                f"Existing ADB detected at {adb_status.location}",
+                "Skipped",
+                f"Already installed at {adb_status.location} — skipped download.",
                 100,
                 version=adb_status.version,
+                size_text="0 MB",
+            )
+        elif not include_optional_adb:
+            report(
+                7,
+                "Skipped",
+                "Optional ADB installation unchecked by user.",
+                100,
+                version="Skipped",
+                size_text="0 MB",
             )
         else:
             if confirm_optional_adb():
                 def on_adb_progress(pct: int, sz: str, msg: str) -> None:
                     report(7, "Installing", msg, pct, version="Latest Windows", size_text=sz)
 
-                ok, msg = self.download_and_install_adb(progress_cb=on_adb_progress)
+                ok, msg = self.download_and_install_adb(
+                    progress_cb=on_adb_progress,
+                    cancel_event=cancel_optional_event,
+                )
                 if not ok:
-                    report(7, "Failed", "ADB download/configuration failed.", 100, error_detail=msg)
-                    return False
-                report(7, "Completed", msg, 100, version="Platform-Tools")
+                    if msg == "Cancelled by user":
+                        report(
+                            7,
+                            "Skipped",
+                            "Optional ADB download cancelled by user.",
+                            100,
+                            version="Cancelled",
+                            size_text="0 MB",
+                        )
+                    else:
+                        report(7, "Failed", "ADB download/configuration failed.", 100, error_detail=msg)
+                        return False
+                else:
+                    report(7, "Completed", msg, 100, version="Platform-Tools")
             else:
                 report(
                     7,
@@ -552,6 +685,7 @@ class DependencyInstaller:
                     "ADB download skipped by user (can be installed later via Installation Manager).",
                     100,
                     version="Skipped",
+                    size_text="0 MB",
                 )
 
         # Step 8: Preparing application assets

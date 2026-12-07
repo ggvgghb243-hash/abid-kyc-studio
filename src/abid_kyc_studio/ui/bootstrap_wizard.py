@@ -1,4 +1,4 @@
-"""Live 10-step Bootstrap Installer Wizard UI."""
+"""Live 10-step Bootstrap Installer Wizard with modern progress dashboard UI."""
 from __future__ import annotations
 
 import threading
@@ -6,6 +6,8 @@ import threading
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QColor, QIcon
 from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
     QDialog,
     QFrame,
     QHBoxLayout,
@@ -36,10 +38,17 @@ class _BootstrapWorker(QThread):
     vc_confirm_requested = Signal()
     finished_signal = Signal(bool)
 
-    def __init__(self, installer: DependencyInstaller, allow_pip: bool = True) -> None:
+    def __init__(
+        self,
+        installer: DependencyInstaller,
+        allow_pip: bool = True,
+        include_optional_adb: bool = True,
+    ) -> None:
         super().__init__()
         self.installer = installer
         self.allow_pip = allow_pip
+        self.include_optional_adb = include_optional_adb
+        self.cancel_optional_event = threading.Event()
         self._adb_event = threading.Event()
         self._adb_choice = False
         self._vc_event = threading.Event()
@@ -53,7 +62,12 @@ class _BootstrapWorker(QThread):
         self._vc_choice = accepted
         self._vc_event.set()
 
+    def cancel_optional(self) -> None:
+        self.cancel_optional_event.set()
+
     def _ask_adb_confirm(self) -> bool:
+        if self.cancel_optional_event.is_set():
+            return False
         self._adb_event.clear()
         self.adb_confirm_requested.emit()
         self._adb_event.wait()
@@ -71,12 +85,14 @@ class _BootstrapWorker(QThread):
             confirm_optional_adb=self._ask_adb_confirm,
             allow_pip_install=self.allow_pip,
             confirm_vc_redist=self._ask_vc_confirm,
+            include_optional_adb=self.include_optional_adb,
+            cancel_optional_event=self.cancel_optional_event,
         )
         self.finished_signal.emit(ok)
 
 
 class BootstrapWizardDialog(QDialog):
-    """Transparent 10-step dependency verification & bootstrap installation window."""
+    """Transparent 10-step dependency verification & bootstrap installation dashboard."""
 
     def __init__(self, config_manager: ConfigManager | None = None, parent=None) -> None:
         super().__init__(parent)
@@ -85,168 +101,281 @@ class BootstrapWizardDialog(QDialog):
         self.log_mgr = get_log_manager()
         self._worker: _BootstrapWorker | None = None
         self.setup_succeeded = False
+        self._step_states: dict[int, BootstrapStepState] = {}
+        self._row_progress_bars: list[QProgressBar] = []
+        self._stat_labels: dict[str, QLabel] = {}
+        self._last_error_text = ""
 
-        self.setWindowTitle(f"{APP_NAME} v{APP_VERSION} — Bootstrap & Dependency Setup")
-        self.resize(860, 640)
+        self.setWindowTitle(f"{APP_NAME} v{APP_VERSION} — Setup & Dependency Dashboard")
+        self.resize(980, 720)
         icon_path = get_bundle_dir() / "assets" / "app.ico"
         if icon_path.exists():
             self.setWindowIcon(QIcon(str(icon_path)))
 
         self._build_ui()
         self.log_mgr.subscribe(self._on_log_line)
-        self.start_installation()
+        self.refresh_pre_scan()
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 20, 20, 20)
         root.setSpacing(12)
 
-        header = QLabel(f"{APP_NAME} — Environment & Dependency Installer")
+        header = QLabel(f"{APP_NAME} — Transparent Setup & Dependency Dashboard")
         header.setObjectName("PageTitle")
         root.addWidget(header)
 
         sub = QLabel(
-            "Automatically inspects Windows compatibility, bundled runtime, computer vision modules, "
-            "and ADB integration without reinstalling compatible components."
+            "Inspects every system requirement and bundled dependency before and during setup. "
+            "Compatible components are skipped automatically; downloads use verified HTTPS."
         )
         sub.setObjectName("MutedLabel")
         sub.setWordWrap(True)
         root.addWidget(sub)
 
+        # Dashboard status summary cards
+        stats_row = QHBoxLayout()
+        stats_row.setSpacing(10)
+        stat_defs = [
+            ("Completed", "Completed", "#10b981"),
+            ("Installing", "Installing", "#38bdf8"),
+            ("Pending", "Pending", "#94a3b8"),
+            ("Skipped", "Skipped", "#f59e0b"),
+            ("Failed", "Failed", "#ef4444"),
+        ]
+        for key, label_txt, color in stat_defs:
+            card = QFrame()
+            card.setObjectName("Card")
+            cl = QVBoxLayout(card)
+            cl.setContentsMargins(12, 8, 12, 8)
+            cl.setSpacing(2)
+            lbl_t = QLabel(label_txt)
+            lbl_t.setObjectName("MutedLabel")
+            lbl_v = QLabel("0")
+            lbl_v.setStyleSheet(f"font-size: 14pt; font-weight: 700; color: {color};")
+            cl.addWidget(lbl_t)
+            cl.addWidget(lbl_v)
+            self._stat_labels[key] = lbl_v
+            stats_row.addWidget(card, 1)
+        root.addLayout(stats_row)
+
+        # Total progress bar
+        prog_row = QHBoxLayout()
         self.overall_progress = QProgressBar()
         self.overall_progress.setRange(0, 100)
         self.overall_progress.setValue(0)
-        root.addWidget(self.overall_progress)
+        self.overall_progress.setFormat("Total Progress: %p%")
+        prog_row.addWidget(self.overall_progress, 1)
+        root.addLayout(prog_row)
 
-        self.current_status_label = QLabel("Initializing setup checks...")
+        self.current_status_label = QLabel("Pre-scan complete. Ready to verify and configure dependencies.")
         root.addWidget(self.current_status_label)
 
-        self.table = QTableWidget(len(BOOTSTRAP_STEPS), 6)
+        # Component / step table with real inline progress bars
+        self.table = QTableWidget(len(BOOTSTRAP_STEPS), 7)
         self.table.setHorizontalHeaderLabels(
-            ["#", "Installation Step", "Component", "Version", "Size", "Status"]
+            ["#", "Status", "Installation Step", "Component", "Version", "Size", "Progress"]
         )
         self.table.verticalHeader().setVisible(False)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         hdr = self.table.horizontalHeader()
         hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         hdr.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         hdr.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(6, QHeaderView.ResizeMode.Fixed)
+        self.table.setColumnWidth(6, 130)
 
         for row, (num, title, comp) in enumerate(BOOTSTRAP_STEPS):
             self.table.setItem(row, 0, QTableWidgetItem(str(num)))
-            self.table.setItem(row, 1, QTableWidgetItem(title))
-            self.table.setItem(row, 2, QTableWidgetItem(comp))
-            self.table.setItem(row, 3, QTableWidgetItem("-"))
+            self.table.setItem(row, 1, QTableWidgetItem("[Pending]"))
+            self.table.setItem(row, 2, QTableWidgetItem(title))
+            self.table.setItem(row, 3, QTableWidgetItem(comp))
             self.table.setItem(row, 4, QTableWidgetItem("-"))
-            self.table.setItem(row, 5, QTableWidgetItem("[Pending]"))
+            self.table.setItem(row, 5, QTableWidgetItem("-"))
+            pbar = QProgressBar()
+            pbar.setRange(0, 100)
+            pbar.setValue(0)
+            pbar.setFixedHeight(16)
+            self._row_progress_bars.append(pbar)
+            self.table.setCellWidget(row, 6, pbar)
         root.addWidget(self.table, 3)
 
+        # Error banner with copy action
         self.error_box = QFrame()
         self.error_box.setObjectName("BannerWarning")
         self.error_box.setVisible(False)
-        err_layout = QVBoxLayout(self.error_box)
+        err_layout = QHBoxLayout(self.error_box)
         self.error_label = QLabel("")
         self.error_label.setWordWrap(True)
-        err_layout.addWidget(self.error_label)
+        btn_copy_err = QPushButton("Copy Error")
+        btn_copy_err.clicked.connect(self._copy_error)
+        err_layout.addWidget(self.error_label, 1)
+        err_layout.addWidget(btn_copy_err)
         root.addWidget(self.error_box)
 
-        log_lbl = QLabel("Installation Log")
-        log_lbl.setObjectName("SectionTitle")
-        root.addWidget(log_lbl)
+        # Optional component opt-in + expandable console controls
+        opt_row = QHBoxLayout()
+        self.chk_optional_adb = QCheckBox(
+            "Install optional Android Platform-Tools (ADB) over HTTPS if not already installed"
+        )
+        self.chk_optional_adb.setChecked(True)
+        self.btn_toggle_console = QPushButton("Hide Installation Console")
+        self.btn_toggle_console.setCheckable(True)
+        self.btn_toggle_console.setChecked(True)
+        self.btn_toggle_console.clicked.connect(self._toggle_console)
+        opt_row.addWidget(self.chk_optional_adb, 1)
+        opt_row.addWidget(self.btn_toggle_console)
+        root.addLayout(opt_row)
 
+        self.console_frame = QFrame()
+        self.console_frame.setObjectName("Card")
+        cf_layout = QVBoxLayout(self.console_frame)
+        cf_layout.setContentsMargins(10, 8, 10, 8)
+        console_lbl = QLabel("Installation Console (Live Logs)")
+        console_lbl.setObjectName("SectionTitle")
         self.log_view = QPlainTextEdit()
         self.log_view.setReadOnly(True)
-        self.log_view.setMaximumHeight(140)
-        root.addWidget(self.log_view, 1)
+        self.log_view.setMaximumHeight(130)
+        cf_layout.addWidget(console_lbl)
+        cf_layout.addWidget(self.log_view)
+        root.addWidget(self.console_frame, 1)
 
+        # Action bar
         btn_row = QHBoxLayout()
-        self.btn_retry = QPushButton("Retry Failed Installation")
+        self.btn_start = QPushButton("Start Installation / Verify")
+        self.btn_start.setObjectName("PrimaryButton")
+        self.btn_start.clicked.connect(self.start_installation)
+
+        self.btn_cancel_opt = QPushButton("Cancel Optional")
+        self.btn_cancel_opt.setEnabled(False)
+        self.btn_cancel_opt.clicked.connect(self._cancel_optional)
+
+        self.btn_retry = QPushButton("Retry Failed")
         self.btn_retry.setVisible(False)
         self.btn_retry.clicked.connect(self.start_installation)
+
+        self.btn_repair = QPushButton("Repair / Re-scan")
+        self.btn_repair.clicked.connect(self._repair_rescan)
 
         self.btn_close = QPushButton("Close")
         self.btn_close.clicked.connect(self.reject)
 
         self.btn_launch = QPushButton("Continue to ABID KYC STUDIO")
-        self.btn_launch.setObjectName("PrimaryButton")
+        self.btn_launch.setObjectName("SuccessButton")
         self.btn_launch.setEnabled(False)
         self.btn_launch.clicked.connect(self.accept)
 
+        btn_row.addWidget(self.btn_start)
+        btn_row.addWidget(self.btn_cancel_opt)
         btn_row.addWidget(self.btn_retry)
+        btn_row.addWidget(self.btn_repair)
         btn_row.addStretch()
         btn_row.addWidget(self.btn_close)
         btn_row.addWidget(self.btn_launch)
         root.addLayout(btn_row)
 
+    def refresh_pre_scan(self) -> None:
+        """Inspect all components before installation starts and display them."""
+        plan = self.installer.pre_scan_plan()
+        self._step_states.clear()
+        for state in plan:
+            self._apply_step_to_row(state)
+        self._update_dashboard_counters()
+        self.overall_progress.setValue(0)
+        self.current_status_label.setText("Pre-scan complete. Click 'Start Installation / Verify' to proceed.")
+
+    def _toggle_console(self, checked: bool) -> None:
+        self.console_frame.setVisible(checked)
+        self.btn_toggle_console.setText("Hide Installation Console" if checked else "Show Installation Console")
+
+    def _copy_error(self) -> None:
+        if self._last_error_text:
+            QApplication.clipboard().setText(self._last_error_text)
+
     def _on_log_line(self, category: str, message: str) -> None:
         if category in {"installation", "dependency"}:
             self.log_view.appendPlainText(message)
+
+    def _repair_rescan(self) -> None:
+        if self._worker and self._worker.isRunning():
+            return
+        self.refresh_pre_scan()
+        self.start_installation()
+
+    def _cancel_optional(self) -> None:
+        if self._worker and self._worker.isRunning():
+            self._worker.cancel_optional()
+            self.btn_cancel_opt.setEnabled(False)
+            self.current_status_label.setText("Cancelling optional component download...")
 
     def start_installation(self) -> None:
         if self._worker and self._worker.isRunning():
             return
         self.error_box.setVisible(False)
+        self._last_error_text = ""
         self.btn_retry.setVisible(False)
         self.btn_launch.setEnabled(False)
+        self.btn_start.setEnabled(False)
+        self.btn_repair.setEnabled(False)
+        self.chk_optional_adb.setEnabled(False)
+        self.btn_cancel_opt.setEnabled(True)
         self.overall_progress.setValue(0)
-        for row in range(len(BOOTSTRAP_STEPS)):
-            self.table.item(row, 3).setText("-")
-            self.table.item(row, 4).setText("-")
-            self.table.item(row, 5).setText("[Pending]")
+        self.refresh_pre_scan()
 
-        self._worker = _BootstrapWorker(self.installer, allow_pip=True)
+        self._worker = _BootstrapWorker(
+            self.installer,
+            allow_pip=True,
+            include_optional_adb=self.chk_optional_adb.isChecked(),
+        )
         self._worker.step_updated.connect(self._on_step_updated)
         self._worker.adb_confirm_requested.connect(self._on_adb_confirm)
         self._worker.vc_confirm_requested.connect(self._on_vc_confirm)
         self._worker.finished_signal.connect(self._on_finished)
         self._worker.start()
 
-    def _on_vc_confirm(self) -> None:
-        reply = QMessageBox.question(
-            self,
-            "Windows Runtime Component Required",
-            "Microsoft Visual C++ 2015-2022 x64 Runtime DLLs were not detected on this Windows PC.\n\n"
-            "Would you like to download and install the official Microsoft VC++ x64 Redistributable "
-            "(verified via HTTPS and Authenticode digital signature)?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.Yes,
-        )
-        if self._worker:
-            self._worker.set_vc_confirmation(reply == QMessageBox.StandardButton.Yes)
-
     def _on_adb_confirm(self) -> None:
         reply = QMessageBox.question(
             self,
             "Optional Component Confirmation",
             "ADB (Android Platform-Tools) was not detected on this system.\n\n"
-            "Would you like to download official Google Android Platform-Tools over HTTPS (~6–10 MB) "
+            "Download official Google Android Platform-Tools over HTTPS (~6–10 MB) "
             "for LDPlayer diagnostics?\n\n"
-            "(You can skip now and install or configure ADB later in Installation Manager.)",
+            "(Choose No to skip safely without affecting core features.)",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.Yes,
         )
         if self._worker:
             self._worker.set_adb_confirmation(reply == QMessageBox.StandardButton.Yes)
 
-    def _on_step_updated(self, state: BootstrapStepState) -> None:
+    def _on_vc_confirm(self) -> None:
+        reply = QMessageBox.question(
+            self,
+            "Windows Runtime Component Required",
+            "Microsoft Visual C++ 2015-2022 x64 Runtime DLLs were not detected on this Windows PC.\n\n"
+            "Download and install the official Microsoft VC++ x64 Redistributable "
+            "(verified via HTTPS and Authenticode signature)?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if self._worker:
+            self._worker.set_vc_confirmation(reply == QMessageBox.StandardButton.Yes)
+
+    def _apply_step_to_row(self, state: BootstrapStepState) -> None:
+        self._step_states[state.step_number] = state
         row = state.step_number - 1
         badge_map = {
             "Pending": "[Pending]",
-            "Installing": f"[Installing {state.progress_percent}%]",
+            "Installing": "[Installing]",
             "Completed": "[✓]",
             "Skipped": "[Skipped]",
             "Failed": "[✗ Failed]",
         }
-        badge = badge_map.get(state.status, state.status)
-        self.table.item(row, 3).setText(state.version)
-        self.table.item(row, 4).setText(state.download_size_text)
-        status_item = self.table.item(row, 5)
-        status_item.setText(badge)
-
+        status_item = self.table.item(row, 1)
+        status_item.setText(badge_map.get(state.status, state.status))
         if state.status == "Completed":
             status_item.setForeground(QColor("#10b981"))
         elif state.status == "Installing":
@@ -255,20 +384,44 @@ class BootstrapWizardDialog(QDialog):
             status_item.setForeground(QColor("#ef4444"))
         elif state.status == "Skipped":
             status_item.setForeground(QColor("#f59e0b"))
+        else:
+            status_item.setForeground(QColor("#94a3b8"))
+
+        self.table.item(row, 2).setText(f"{state.title} — {state.detail}")
+        self.table.item(row, 4).setText(state.version)
+        self.table.item(row, 5).setText(state.download_size_text)
+        self._row_progress_bars[row].setValue(max(0, min(100, state.progress_percent)))
+
+    def _update_dashboard_counters(self) -> None:
+        counts = {"Completed": 0, "Installing": 0, "Pending": 0, "Skipped": 0, "Failed": 0}
+        for s in self._step_states.values():
+            if s.status in counts:
+                counts[s.status] += 1
+        for k, lbl in self._stat_labels.items():
+            lbl.setText(str(counts[k]))
+
+    def _on_step_updated(self, state: BootstrapStepState) -> None:
+        self._apply_step_to_row(state)
+        self._update_dashboard_counters()
 
         self.current_status_label.setText(f"Step {state.step_number}/10: {state.detail}")
-        overall = int(((state.step_number - 1) * 100 + state.progress_percent) / len(BOOTSTRAP_STEPS))
-        self.overall_progress.setValue(max(0, min(100, overall)))
+        total_pct = sum(s.progress_percent for s in self._step_states.values()) // len(BOOTSTRAP_STEPS)
+        self.overall_progress.setValue(max(0, min(100, total_pct)))
 
         if state.status == "Failed" and state.error_detail:
+            self._last_error_text = f"Step {state.step_number} ({state.title}): {state.error_detail}"
             self.error_box.setVisible(True)
-            self.error_label.setText(f"Error in '{state.title}': {state.error_detail}")
+            self.error_label.setText(self._last_error_text)
 
     def _on_finished(self, ok: bool) -> None:
         self.setup_succeeded = ok
+        self.btn_cancel_opt.setEnabled(False)
+        self.btn_repair.setEnabled(True)
+        self.chk_optional_adb.setEnabled(True)
+        self.btn_start.setEnabled(True)
         if ok:
             self.overall_progress.setValue(100)
-            self.current_status_label.setText("All verification and setup steps completed.")
+            self.current_status_label.setText("All verification and setup steps completed successfully.")
             self.btn_launch.setEnabled(True)
             self.btn_retry.setVisible(False)
         else:
@@ -278,6 +431,7 @@ class BootstrapWizardDialog(QDialog):
     def closeEvent(self, event) -> None:
         self.log_mgr.unsubscribe(self._on_log_line)
         if self._worker and self._worker.isRunning():
+            self._worker.cancel_optional()
             self._worker.set_adb_confirmation(False)
             self._worker.set_vc_confirmation(False)
             self._worker.wait(5000)

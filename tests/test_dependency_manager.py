@@ -45,3 +45,25 @@ def test_bootstrap_pipeline_emits_steps_and_respects_skip(tmp_path: Path, monkey
     if ok:
         assert step_nums == set(range(1, 11))
         assert cfg.config.bootstrap_completed
+
+
+def test_pre_scan_and_bootstrap_wizard_dashboard(tmp_path: Path, monkeypatch) -> None:
+    from PySide6.QtWidgets import QApplication
+    from abid_kyc_studio.ui.bootstrap_wizard import BootstrapWizardDialog
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    cfg = ConfigManager(tmp_path / "wiz.json")
+    installer = DependencyInstaller(cfg)
+
+    plan = installer.pre_scan_plan()
+    assert len(plan) == 10
+    assert all(s.status == "Pending" for s in plan)
+
+    app = QApplication.instance() or QApplication([])
+    assert app is not None
+    dlg = BootstrapWizardDialog(cfg)
+    assert dlg.table.rowCount() == 10
+    assert not dlg.console_frame.isHidden()
+    dlg._toggle_console(False)
+    assert dlg.console_frame.isHidden()
+    dlg.close()
