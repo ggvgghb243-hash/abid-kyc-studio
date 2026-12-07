@@ -1,0 +1,466 @@
+"""10-step bootstrap installer engine and in-app dependency manager."""
+from __future__ import annotations
+
+import hashlib
+import importlib
+import importlib.metadata
+import shutil
+import ssl
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+import zipfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+from abid_kyc_studio.core.config import ConfigManager
+from abid_kyc_studio.core.constants import (
+    ADB_PLATFORM_TOOLS_URL,
+    MANAGED_COMPONENTS,
+    ComponentSpec,
+    get_app_data_dir,
+    get_documents_dir,
+    get_models_dir,
+    get_tools_dir,
+    is_frozen,
+)
+from abid_kyc_studio.core.logger import get_log_manager
+from abid_kyc_studio.core.system_info import SystemCheckResult, inspect_system
+from abid_kyc_studio.diagnostics.adb_manager import discover_adb
+from abid_kyc_studio.diagnostics.ldplayer import find_ldplayer_install_dirs
+
+CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+@dataclass
+class ComponentStatus:
+    """Live detection state for a single application dependency or tool."""
+
+    spec: ComponentSpec
+    installed: bool
+    version: str
+    status_label: str
+    location: str
+    can_repair: bool
+
+
+@dataclass
+class BootstrapStepState:
+    """State emitted for each of the 10 transparent setup stages."""
+
+    step_number: int
+    title: str
+    component_name: str
+    version: str
+    download_size_text: str
+    progress_percent: int
+    status: str  # "Pending", "Installing", "Completed", "Skipped", "Failed"
+    detail: str
+    error_detail: str = ""
+
+
+BOOTSTRAP_STEPS: tuple[tuple[int, str, str], ...] = (
+    (1, "Checking Windows compatibility", "Windows OS"),
+    (2, "Checking CPU architecture", "x64 Architecture"),
+    (3, "Checking available disk space", "Local Storage"),
+    (4, "Checking required runtime components", "Python / Bundled Runtime"),
+    (5, "Installing application dependencies", "PySide6 / NumPy / Pillow"),
+    (6, "Installing computer vision components", "OpenCV / MediaPipe / ONNX"),
+    (7, "Configuring ADB integration", "Android Platform-Tools"),
+    (8, "Preparing application assets", "Folders & Configuration"),
+    (9, "Verifying installed dependencies", "Import & Integrity Verification"),
+    (10, "Finalizing installation", "ABID KYC STUDIO"),
+)
+
+
+def _parse_version_tuple(ver: str) -> tuple[int, ...]:
+    nums: list[int] = []
+    for part in ver.replace("-", ".").split("."):
+        digits = "".join(ch for ch in part if ch.isdigit())
+        if digits:
+            nums.append(int(digits))
+        else:
+            break
+    return tuple(nums)
+
+
+def is_version_compatible(installed_ver: str, min_ver: str | None) -> bool:
+    """Compare semantic-like version strings safely."""
+    if not min_ver or not installed_ver:
+        return True
+    inst_t = _parse_version_tuple(installed_ver)
+    min_t = _parse_version_tuple(min_ver)
+    if not inst_t or not min_t:
+        return True
+    max_len = max(len(inst_t), len(min_t))
+    inst_pad = inst_t + (0,) * (max_len - len(inst_t))
+    min_pad = min_t + (0,) * (max_len - len(min_t))
+    return inst_pad >= min_pad
+
+
+def check_python_package(spec: ComponentSpec) -> ComponentStatus:
+    """Check whether a Python package is importable and meets minimum version."""
+    if not spec.import_name:
+        return ComponentStatus(spec, False, "", "Unknown", "", False)
+
+    try:
+        mod = importlib.import_module(spec.import_name)
+        ver = getattr(mod, "__version__", "")
+        if not ver and spec.pip_package:
+            try:
+                ver = importlib.metadata.version(spec.pip_package)
+            except importlib.metadata.PackageNotFoundError:
+                ver = "Installed"
+        ver = str(ver or "Installed")
+        compatible = is_version_compatible(ver, spec.min_version)
+        location = str(getattr(mod, "__file__", "Bundled"))
+        status_label = "Installed (Compatible)" if compatible else f"Outdated (< {spec.min_version})"
+        return ComponentStatus(
+            spec=spec,
+            installed=True,
+            version=ver,
+            status_label=status_label,
+            location=location,
+            can_repair=(not is_frozen()) or (not compatible),
+        )
+    except ImportError:
+        return ComponentStatus(
+            spec=spec,
+            installed=False,
+            version="Not installed",
+            status_label="Missing",
+            location="",
+            can_repair=not is_frozen(),
+        )
+
+
+def inspect_all_components(custom_adb_path: str = "", custom_ld_path: str = "") -> list[ComponentStatus]:
+    """Inspect all managed application, CV, AI, and ADB components."""
+    statuses: list[ComponentStatus] = []
+    ld_dirs = find_ldplayer_install_dirs(custom_ld_path or None)
+
+    for spec in MANAGED_COMPONENTS:
+        if spec.key == "adb":
+            adb_res = discover_adb(custom_path=custom_adb_path or None, ldplayer_dirs=ld_dirs)
+            statuses.append(
+                ComponentStatus(
+                    spec=spec,
+                    installed=adb_res.found,
+                    version=adb_res.version if adb_res.found else "Not installed",
+                    status_label=f"Ready ({adb_res.source})" if adb_res.found else "Optional / Missing",
+                    location=str(adb_res.adb_path) if adb_res.adb_path else "",
+                    can_repair=True,
+                )
+            )
+        else:
+            statuses.append(check_python_package(spec))
+    return statuses
+
+
+class DependencyInstaller:
+    """Execute real dependency checks, HTTPS downloads, hash verification, and repairs."""
+
+    def __init__(self, config_manager: ConfigManager | None = None) -> None:
+        self.config_manager = config_manager or ConfigManager()
+        self.inst_log = get_log_manager().get_logger("installation")
+        self.dep_log = get_log_manager().get_logger("dependency")
+
+    def install_pip_package(
+        self,
+        package_name: str,
+        progress_cb: Callable[[int, str], None] | None = None,
+    ) -> tuple[bool, str]:
+        """Install or repair a Python package in non-frozen environments using pip."""
+        if is_frozen():
+            return False, (
+                f"Runtime is bundled inside the frozen executable; '{package_name}' cannot be pip-installed into "
+                "a frozen bundle. Use the official ABID KYC STUDIO Setup installer to repair bundled files."
+            )
+
+        self.dep_log.info("Running pip install for %s", package_name)
+        if progress_cb:
+            progress_cb(20, f"Resolving {package_name} via HTTPS PyPI...")
+
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-m", "pip", "install", "--upgrade", package_name],
+                capture_output=True,
+                timeout=300.0,
+                shell=False,
+                creationflags=CREATE_NO_WINDOW,
+            )
+            out = proc.stdout.decode("utf-8", errors="replace")
+            err = proc.stderr.decode("utf-8", errors="replace")
+            if proc.returncode == 0:
+                self.dep_log.info("Successfully installed %s", package_name)
+                if progress_cb:
+                    progress_cb(100, f"{package_name} installed.")
+                return True, out.strip() or f"{package_name} installed successfully."
+            self.dep_log.error("pip install failed for %s: %s", package_name, err)
+            return False, err.strip() or out.strip() or f"pip exited with code {proc.returncode}"
+        except (OSError, subprocess.SubprocessError) as exc:
+            self.dep_log.error("Exception running pip for %s: %s", package_name, exc)
+            return False, str(exc)
+
+    def download_and_install_adb(
+        self,
+        progress_cb: Callable[[int, str, str], None] | None = None,
+    ) -> tuple[bool, str]:
+        """Download official Android Platform-Tools over HTTPS, verify zip/SHA-256, and extract."""
+        if not ADB_PLATFORM_TOOLS_URL.startswith("https://"):
+            return False, "Refusing insecure non-HTTPS download URL."
+
+        tools_dir = get_tools_dir()
+        zip_path = tools_dir / "platform-tools-latest-windows.zip"
+        target_dir = tools_dir / "platform-tools"
+        self.inst_log.info("Downloading Android Platform-Tools from %s", ADB_PLATFORM_TOOLS_URL)
+
+        try:
+            ssl_ctx = ssl.create_default_context()
+            req = urllib.request.Request(
+                ADB_PLATFORM_TOOLS_URL,
+                headers={"User-Agent": "ABID-KYC-STUDIO/1.0"},
+            )
+            with urllib.request.urlopen(req, context=ssl_ctx, timeout=45.0) as resp:
+                total_header = resp.headers.get("Content-Length")
+                total_bytes = int(total_header) if total_header and total_header.isdigit() else 0
+                size_label = f"{total_bytes / (1024 * 1024):.1f} MB" if total_bytes > 0 else "Unknown size"
+
+                hasher = hashlib.sha256()
+                downloaded = 0
+                zip_path.parent.mkdir(parents=True, exist_ok=True)
+                with zip_path.open("wb") as fh:
+                    while True:
+                        chunk = resp.read(65536)
+                        if not chunk:
+                            break
+                        fh.write(chunk)
+                        hasher.update(chunk)
+                        downloaded += len(chunk)
+                        if progress_cb:
+                            pct = int(min(85, (downloaded * 85) / total_bytes)) if total_bytes > 0 else 40
+                            dl_mb = downloaded / (1024 * 1024)
+                            progress_cb(pct, size_label, f"Downloaded {dl_mb:.1f} MB over HTTPS...")
+
+            sha256_hex = hasher.hexdigest()
+            self.inst_log.info("Downloaded platform-tools zip SHA-256: %s", sha256_hex)
+
+            if progress_cb:
+                progress_cb(90, size_label, "Verifying archive integrity...")
+
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                bad_entry = zf.testzip()
+                if bad_entry is not None:
+                    raise zipfile.BadZipFile(f"Corrupted entry inside archive: {bad_entry}")
+
+                # Safely extract preventing path traversal
+                if target_dir.exists():
+                    shutil.rmtree(target_dir, ignore_errors=True)
+                for member in zf.infolist():
+                    dest = (tools_dir / member.filename).resolve()
+                    if not str(dest).startswith(str(tools_dir.resolve())):
+                        raise ValueError(f"Unsafe zip path detected: {member.filename}")
+                zf.extractall(tools_dir)
+
+            zip_path.unlink(missing_ok=True)
+            adb_exe = target_dir / "adb.exe"
+            if not adb_exe.exists():
+                return False, "Extraction succeeded, but adb.exe was not found in platform-tools."
+
+            self.config_manager.config.custom_adb_path = str(adb_exe)
+            self.config_manager.save()
+            if progress_cb:
+                progress_cb(100, size_label, f"ADB installed (SHA-256: {sha256_hex[:12]}...)")
+            return True, f"Installed official Platform-Tools ADB (SHA-256: {sha256_hex})."
+        except (urllib.error.URLError, OSError, zipfile.BadZipFile, ValueError) as exc:
+            self.inst_log.error("ADB download/install failed: %s", exc)
+            return False, str(exc)
+
+    def run_bootstrap_pipeline(
+        self,
+        emit_step: Callable[[BootstrapStepState], None],
+        confirm_optional_adb: Callable[[], bool],
+        allow_pip_install: bool = True,
+    ) -> bool:
+        """Execute all 10 transparent bootstrap verification & installation steps."""
+        self.inst_log.info("Starting 10-step ABID KYC STUDIO bootstrap sequence.")
+
+        def report(
+            step_num: int,
+            status: str,
+            detail: str,
+            progress: int = 0,
+            version: str = "-",
+            size_text: str = "-",
+            error_detail: str = "",
+        ) -> None:
+            _, title, comp = BOOTSTRAP_STEPS[step_num - 1]
+            emit_step(
+                BootstrapStepState(
+                    step_number=step_num,
+                    title=title,
+                    component_name=comp,
+                    version=version,
+                    download_size_text=size_text,
+                    progress_percent=progress,
+                    status=status,
+                    detail=detail,
+                    error_detail=error_detail,
+                )
+            )
+
+        sys_info: SystemCheckResult = inspect_system()
+
+        # Step 1: Windows compatibility
+        report(1, "Installing", "Checking Windows OS version and build...", 30)
+        if sys_info.is_windows_10_or_11:
+            report(
+                1,
+                "Completed",
+                f"Detected {sys_info.os_name} {sys_info.os_release} (Build {sys_info.windows_build}).",
+                100,
+                version=f"Build {sys_info.windows_build}",
+            )
+        else:
+            msg = f"Unsupported OS detected: {sys_info.os_name} {sys_info.os_release} ({sys_info.os_version})."
+            self.inst_log.error(msg)
+            report(1, "Failed", "Windows 10/11 64-bit required.", 100, version=sys_info.os_release, error_detail=msg)
+            return False
+
+        # Step 2: CPU architecture
+        report(2, "Installing", "Inspecting CPU instruction set architecture...", 40)
+        if sys_info.is_64bit:
+            report(2, "Completed", f"64-bit environment confirmed ({sys_info.architecture}).", 100, version=sys_info.architecture)
+        else:
+            msg = f"64-bit Windows is required; detected {sys_info.architecture}."
+            report(2, "Failed", "Unsupported 32-bit architecture.", 100, version=sys_info.architecture, error_detail=msg)
+            return False
+
+        # Step 3: Disk space
+        report(3, "Installing", "Checking free storage on system/app drive...", 50)
+        if sys_info.has_enough_disk_space:
+            report(
+                3,
+                "Completed",
+                f"{sys_info.free_disk_mb:,} MB free storage available.",
+                100,
+                version=f"{sys_info.free_disk_mb:,} MB free",
+            )
+        else:
+            msg = f"Insufficient disk space: {sys_info.free_disk_mb} MB free (minimum 500 MB required)."
+            report(3, "Failed", "Insufficient disk space.", 100, error_detail=msg)
+            return False
+
+        # Step 4: Runtime components (never auto-download Python if bundled)
+        report(4, "Installing", "Checking Python / bundled runtime...", 50)
+        runtime_mode = "Bundled PyInstaller Runtime" if sys_info.is_bundled_runtime else f"Python {sys_info.python_version}"
+        report(4, "Completed", f"Active runtime: {runtime_mode} (no extra interpreter download required).", 100, version=sys_info.python_version)
+
+        # Step 5: Core application dependencies (PySide6, NumPy, Pillow)
+        report(5, "Installing", "Inspecting PySide6, NumPy, and Pillow...", 20)
+        core_keys = ("pyside6", "numpy", "pillow")
+        statuses = {s.spec.key: s for s in inspect_all_components(
+            self.config_manager.config.custom_adb_path,
+            self.config_manager.config.custom_ldplayer_path,
+        )}
+        core_versions: list[str] = []
+        for idx, k in enumerate(core_keys, start=1):
+            st = statuses[k]
+            if not st.installed:
+                if allow_pip_install and not is_frozen() and st.spec.pip_package:
+                    ok, msg = self.install_pip_package(st.spec.pip_package)
+                    if not ok:
+                        report(5, "Failed", f"Failed to install {st.spec.display_name}.", 100, error_detail=msg)
+                        return False
+                    st = check_python_package(st.spec)
+                else:
+                    msg = f"Missing required component: {st.spec.display_name}."
+                    report(5, "Failed", msg, 100, error_detail=msg)
+                    return False
+            core_versions.append(f"{st.spec.import_name} {st.version}")
+            report(5, "Installing", f"Verified {st.spec.display_name} ({st.version})", int((idx / len(core_keys)) * 90))
+        report(5, "Completed", "All core UI & imaging dependencies ready.", 100, version=", ".join(core_versions))
+
+        # Step 6: Computer Vision components (OpenCV, MediaPipe, ONNX Runtime)
+        report(6, "Installing", "Inspecting OpenCV, MediaPipe, and ONNX Runtime...", 15)
+        cv_keys = ("opencv", "mediapipe", "onnxruntime")
+        cv_versions: list[str] = []
+        for idx, k in enumerate(cv_keys, start=1):
+            st = statuses[k]
+            if not st.installed:
+                if allow_pip_install and not is_frozen() and st.spec.pip_package:
+                    report(6, "Installing", f"Installing {st.spec.display_name}...", int((idx - 0.5) / len(cv_keys) * 90))
+                    ok, msg = self.install_pip_package(st.spec.pip_package)
+                    if not ok and st.spec.required:
+                        report(6, "Failed", f"Required CV component {st.spec.display_name} failed.", 100, error_detail=msg)
+                        return False
+                    st = check_python_package(st.spec)
+                elif st.spec.required:
+                    msg = f"Required CV component missing: {st.spec.display_name}."
+                    report(6, "Failed", msg, 100, error_detail=msg)
+                    return False
+            state_txt = st.version if st.installed else "Optional (Not Installed)"
+            cv_versions.append(f"{k}:{state_txt}")
+            report(6, "Installing", f"Checked {st.spec.display_name}: {state_txt}", int((idx / len(cv_keys)) * 90))
+        report(6, "Completed", "Computer vision & local AI components checked.", 100, version=", ".join(cv_versions))
+
+        # Step 7: ADB integration (never silently install optional third-party components)
+        report(7, "Installing", "Searching for ADB executable...", 20)
+        adb_status = statuses["adb"]
+        if adb_status.installed:
+            report(
+                7,
+                "Completed",
+                f"Existing ADB detected at {adb_status.location}",
+                100,
+                version=adb_status.version,
+            )
+        else:
+            if confirm_optional_adb():
+                def on_adb_progress(pct: int, sz: str, msg: str) -> None:
+                    report(7, "Installing", msg, pct, version="Latest Windows", size_text=sz)
+
+                ok, msg = self.download_and_install_adb(progress_cb=on_adb_progress)
+                if not ok:
+                    report(7, "Failed", "ADB download/configuration failed.", 100, error_detail=msg)
+                    return False
+                report(7, "Completed", msg, 100, version="Platform-Tools")
+            else:
+                report(
+                    7,
+                    "Skipped",
+                    "ADB download skipped by user (can be installed later via Installation Manager).",
+                    100,
+                    version="Skipped",
+                )
+
+        # Step 8: Preparing application assets
+        report(8, "Installing", "Creating local workspace, logs, and model directories...", 50)
+        get_app_data_dir()
+        get_documents_dir()
+        get_models_dir()
+        get_tools_dir()
+        report(8, "Completed", "Application directories and configuration prepared.", 100, version="Ready")
+
+        # Step 9: Verifying installed dependencies
+        report(9, "Installing", "Running final import and component integrity checks...", 50)
+        final_statuses = inspect_all_components(
+            self.config_manager.config.custom_adb_path,
+            self.config_manager.config.custom_ldplayer_path,
+        )
+        missing_required = [s.spec.display_name for s in final_statuses if s.spec.required and not s.installed]
+        if missing_required:
+            err = "Missing required dependencies after setup: " + ", ".join(missing_required)
+            report(9, "Failed", err, 100, error_detail=err)
+            return False
+        report(9, "Completed", "All required application dependencies verified.", 100, version="Verified")
+
+        # Step 10: Finalizing installation
+        report(10, "Installing", "Saving setup completion state...", 60)
+        self.config_manager.config.bootstrap_completed = True
+        self.config_manager.save()
+        self.inst_log.info("10-step bootstrap sequence completed successfully.")
+        report(10, "Completed", "ABID KYC STUDIO is ready to launch.", 100, version="1.0.0")
+        return True

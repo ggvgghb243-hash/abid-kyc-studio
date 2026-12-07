@@ -1,0 +1,95 @@
+name: Build ABID KYC STUDIO Windows Installer
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install application & build dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install -e .
+
+      - name: Generate application icon assets
+        run: python assets/generate_icon.py
+
+      - name: Run automated tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: pytest -v
+
+      - name: Build portable application bundle (PyInstaller)
+        run: pyinstaller --noconfirm packaging/abid_kyc_studio.spec
+
+      - name: Verify portable executable self-check
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          if (!(Test-Path "dist/ABID-KYC-STUDIO-Portable/ABID-KYC-STUDIO.exe")) {
+            throw "Portable EXE missing!"
+          }
+          & "dist/ABID-KYC-STUDIO-Portable/ABID-KYC-STUDIO.exe" --self-check
+
+      - name: Ensure Inno Setup is installed
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          if (!(Test-Path $iscc)) {
+            throw "ISCC.exe not found after installation."
+          }
+
+      - name: Build Windows Setup Installer (Inno Setup)
+        run: |
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer/abid_kyc_studio.iss
+
+      - name: Verify installer output
+        run: |
+          $setup = "dist/ABID-KYC-STUDIO-Setup.exe"
+          if (!(Test-Path $setup)) {
+            throw "Installer output $setup not found!"
+          }
+          Get-Item $setup | Select-Object Name, Length, LastWriteTime
+
+      - name: Upload Windows Setup Installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ABID-KYC-STUDIO-Setup
+          path: dist/ABID-KYC-STUDIO-Setup.exe
+          if-no-files-found: error
+
+      - name: Upload Portable Bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ABID-KYC-STUDIO-Portable
+          path: dist/ABID-KYC-STUDIO-Portable/
+          if-no-files-found: error
+
+      - name: Publish GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/ABID-KYC-STUDIO-Setup.exe
